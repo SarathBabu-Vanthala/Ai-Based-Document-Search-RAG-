@@ -52,6 +52,7 @@ export default function Sidebar({
   onNewChat,
   onRequestDeleteChat,
   trashCount,
+  maxUploadMb = 25,
   onOpenSettings,
   onGoHome,
 }) {
@@ -184,7 +185,9 @@ export default function Sidebar({
               <span className="text-xs font-semibold text-ink">
                 Drop files or click to upload
               </span>
-              <span className="text-[10px] text-ink-muted">PDF · DOCX · TXT · PNG · JPG</span>
+              <span className="text-[10px] text-ink-muted">
+                PDF · DOCX · TXT · PNG · JPG · Max {maxUploadMb} MB
+              </span>
             </button>
           </div>
         </div>
@@ -281,9 +284,16 @@ export default function Sidebar({
                                 <span>Indexing ({doc.progress || 20}%)...</span>
                               </>
                             ) : isError ? (
-                              <span className="inline-flex items-center gap-1 text-red-500" title={doc.error}>
+                              <span
+                                className={`inline-flex items-center gap-1 ${
+                                  doc.error_code === 'ocr_unavailable'
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : 'text-red-500'
+                                }`}
+                                title={doc.error_code === 'ocr_unavailable' ? 'Image text extraction unavailable' : doc.error}
+                              >
                                 <AlertCircle size={10} />
-                                Error
+                                {doc.error_code === 'ocr_unavailable' ? 'Retry needed' : 'Error'}
                               </span>
                             ) : (
                               <>
@@ -305,7 +315,19 @@ export default function Sidebar({
                           )}
 
                           {isError && doc.error && (
-                            <p className="mt-1 text-[10px] leading-snug text-red-500">{doc.error}</p>
+                            <div className="mt-1 flex items-center justify-between gap-2">
+                              <p className="text-[10px] leading-snug text-ink-muted">
+                                {doc.error_code === 'ocr_unavailable'
+                                  ? 'Image reading is temporarily unavailable on the server.'
+                                  : doc.error}
+                              </p>
+                              <button
+                                onClick={() => onRetryDoc(doc.id)}
+                                className="shrink-0 text-[10px] font-semibold text-accent hover:underline"
+                              >
+                                Retry
+                              </button>
+                            </div>
                           )}
                         </div>
 

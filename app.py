@@ -348,9 +348,13 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=f"'{original_name}' is empty (0 bytes).")
         if len(data) > rt.settings.max_upload_bytes:
             limit_mb = rt.settings.max_upload_bytes // (1024 * 1024)
+            actual_mb = len(data) / (1024 * 1024)
             raise HTTPException(
                 status_code=413,
-                detail=f"'{original_name}' exceeds the {limit_mb} MB upload limit.",
+                detail=(
+                    f"'{original_name}' is {actual_mb:.1f} MB, which exceeds the "
+                    f"{limit_mb} MB maximum file size limit. Please upload a smaller file."
+                ),
             )
 
         file_hash = compute_sha256(data)

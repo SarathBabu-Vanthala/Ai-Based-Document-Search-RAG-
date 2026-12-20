@@ -187,9 +187,37 @@ export default function App({
   );
 
   // ── Document Actions ──────────────────────────────────────────────────
+  const maxUploadMb = health?.max_upload_mb || 25;
+
   const handleUploadFiles = async (files) => {
+    const maxBytes = maxUploadMb * 1024 * 1024;
+    const oversized = [];
+    const allowed = [];
+
+    for (const file of files) {
+      if (file.size > maxBytes) {
+        oversized.push(file);
+      } else {
+        allowed.push(file);
+      }
+    }
+
+    if (oversized.length > 0 && allowed.length === 0) {
+      const f = oversized[0];
+      const sizeMb = (f.size / (1024 * 1024)).toFixed(1);
+      showToast({
+        type: 'error',
+        duration: 6500,
+        message: `"${f.name}" is ${sizeMb} MB — maximum allowed file size is ${maxUploadMb} MB.`,
+      });
+      return;
+    }
+
     try {
-      const res = files.length === 1 ? { results: [await api.uploadFile(files[0])] } : await api.uploadBatch(files);
+      const res =
+        allowed.length === 1
+          ? { results: [await api.uploadFile(allowed[0])] }
+          : await api.uploadBatch(allowed);
       const results = res.results || [];
       const queued = results.filter((r) => r.status === 'queued').length;
       const dups = results.filter((r) => r.duplicate).length;
@@ -197,7 +225,15 @@ export default function App({
 
       await refreshBackendState();
 
-      if (errors.length) {
+      if (oversized.length > 0) {
+        const f = oversized[0];
+        const sizeMb = (f.size / (1024 * 1024)).toFixed(1);
+        showToast({
+          type: 'info',
+          duration: 6500,
+          message: `Skipped "${f.name}" (${sizeMb} MB exceeds ${maxUploadMb} MB limit). Queued ${queued} valid file(s).`,
+        });
+      } else if (errors.length) {
         showToast({ type: 'error', message: errors[0].error || `Failed to upload ${errors[0].file}` });
       } else if (queued && dups) {
         showToast({ type: 'info', message: `Queued ${queued} file(s); skipped ${dups} duplicate(s).` });
@@ -620,6 +656,7 @@ export default function App({
         onNewChat={handleNewChat}
         onRequestDeleteChat={handleRequestDeleteChat}
         trashCount={trashDocs.length}
+        maxUploadMb={maxUploadMb}
         onOpenSettings={() => setShowSettings(true)}
         onGoHome={onGoHome}
       />

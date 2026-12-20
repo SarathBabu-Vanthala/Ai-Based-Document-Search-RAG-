@@ -113,8 +113,9 @@ def _extract_image_with_gemini(
 ) -> str:
     """Losslessly extract all visible text, tables, charts, and details via Gemini Vision."""
     if not gemini_api_key:
+        logger.warning("Vision OCR requested but GEMINI_API_KEY is not configured on the server.")
         raise IngestionError(
-            "Image OCR requires GEMINI_API_KEY in .env to extract text from PNG/JPG images and scanned pages.",
+            "Image text extraction is currently unavailable on the server. Please try again later or upload a PDF, DOCX, or TXT file.",
             code="ocr_unavailable",
         )
 
