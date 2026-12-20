@@ -30,8 +30,8 @@ export default function Composer({
   };
 
   return (
-    <div className="border-t border-line bg-canvas/85 px-3 py-3 backdrop-blur-md sm:px-6 sm:py-4">
-      <div className="mx-auto max-w-3xl">
+    <div className="border-t border-line bg-canvas/85 px-4 py-3 backdrop-blur-md sm:px-6 sm:py-4 lg:px-10">
+      <div className="mx-auto w-full max-w-6xl">
         {/* Active scope strip */}
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1">
           <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">

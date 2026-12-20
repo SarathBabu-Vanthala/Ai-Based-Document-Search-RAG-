@@ -117,7 +117,7 @@ export default function MessageBubble({
         </div>
       )}
 
-      <div className={`min-w-0 max-w-[88%] sm:max-w-[80%] ${isUser ? 'items-end' : 'items-start'} flex flex-col`}>
+      <div className={`min-w-0 max-w-[92%] sm:max-w-[85%] lg:max-w-[82%] ${isUser ? 'items-end' : 'items-start'} flex flex-col`}>
         {/* Bubble */}
         <div
           className={`rounded-2xl px-4 py-3 ${

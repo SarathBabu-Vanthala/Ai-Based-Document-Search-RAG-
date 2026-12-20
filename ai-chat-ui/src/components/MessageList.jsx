@@ -29,8 +29,8 @@ export default function MessageList({
   const showEmptyHero = messages.length === 0;
 
   return (
-    <div className="flex-1 overflow-y-auto px-3 py-5 sm:px-6 sm:py-7">
-      <div className="mx-auto flex max-w-3xl flex-col gap-5">
+    <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6 sm:py-7 lg:px-10">
+      <div className="mx-auto flex w-full max-w-6xl flex-col gap-5">
         {showEmptyHero ? (
           <div className="mx-auto my-auto flex w-full max-w-xl flex-col items-center py-8 text-center animate-fade-up">
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-line bg-surface text-accent shadow-soft">
