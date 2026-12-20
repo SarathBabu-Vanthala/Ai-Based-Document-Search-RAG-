@@ -1,7 +1,7 @@
 {
   "name": "KnowledgeAI by Sarath — AI Document Search & RAG",
   "short_name": "KnowledgeAI",
-  "description": "Upload PDF, DOCX, TXT, PNG, and JPG documents and get accurate, cited answers with conversational RAG.",
+  "description": "Upload PDF, DOCX, and TXT documents and get accurate, cited answers with conversational RAG.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#f7f9fc",

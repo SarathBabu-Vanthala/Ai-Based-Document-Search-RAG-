@@ -13,9 +13,8 @@ function DocumentPreviewContent({ doc, onClose }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [data, setData] = useState(null);
-  const isImage = ['PNG', 'JPG', 'JPEG'].includes((doc.file_type || '').toUpperCase());
   const isPdf = (doc.file_type || '').toUpperCase() === 'PDF';
-  const [viewMode, setViewMode] = useState(isPdf || isImage ? 'original' : 'extracted');
+  const [viewMode, setViewMode] = useState(isPdf ? 'original' : 'extracted');
 
   useEffect(() => {
     let active = true;
@@ -76,7 +75,7 @@ function DocumentPreviewContent({ doc, onClose }) {
           </div>
 
           <div className="flex items-center gap-2">
-            {(isPdf || isImage) && (
+            {isPdf && (
               <div className="flex rounded-xl border border-line bg-canvas p-0.5 text-xs">
                 <button
                   onClick={() => setViewMode('original')}
@@ -86,7 +85,7 @@ function DocumentPreviewContent({ doc, onClose }) {
                       : 'text-ink-muted hover:text-ink'
                   }`}
                 >
-                  {isImage ? 'Original Image' : 'Original PDF'}
+                  Original PDF
                 </button>
                 <button
                   onClick={() => setViewMode('extracted')}
@@ -140,14 +139,6 @@ function DocumentPreviewContent({ doc, onClose }) {
               title={doc.filename}
               className="h-full w-full border-0 bg-white"
             />
-          ) : viewMode === 'original' && isImage && fileUrl ? (
-            <div className="flex h-full items-center justify-center p-5">
-              <img
-                src={fileUrl}
-                alt={doc.filename}
-                className="max-h-full max-w-full rounded-2xl border border-line bg-surface object-contain shadow-soft"
-              />
-            </div>
           ) : (
             <div className="mx-auto max-w-3xl space-y-5 p-5 sm:p-7">
               {data?.pages?.length ? (

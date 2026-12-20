@@ -63,7 +63,7 @@ export default function Composer({
             ) : totalReadyDocs > 0 ? (
               <span>Searching across all {totalReadyDocs} ready document(s)</span>
             ) : (
-              <span>Upload a PDF, DOCX, TXT, PNG, or JPG file to enable grounded answers</span>
+              <span>Upload a PDF, DOCX, or TXT file to enable grounded answers</span>
             )}
           </div>
           <span className="hidden text-[11px] text-ink-muted sm:inline">

@@ -44,7 +44,7 @@ export default function MessageList({
             <p className="mt-2 max-w-md text-sm leading-relaxed text-ink-muted">
               {readyDocCount > 0
                 ? `Searching across ${readyDocCount} indexed document(s) with hybrid vector + keyword retrieval and clickable citations.`
-                : 'Upload PDF, DOCX, TXT, PNG, or JPG files in the sidebar—or import the included sample AI/ML documents—to start asking grounded questions.'}
+                : 'Upload PDF, DOCX, or TXT files in the sidebar—or import the included sample AI/ML documents—to start asking grounded questions.'}
             </p>
 
             {readyDocCount === 0 && (

@@ -27,7 +27,6 @@ function fileBadgeColor(type) {
   const t = (type || '').toUpperCase();
   if (t === 'PDF') return 'bg-red-500/10 text-red-600 dark:text-red-400';
   if (t === 'DOCX') return 'bg-blue-500/10 text-blue-600 dark:text-blue-400';
-  if (t === 'PNG' || t === 'JPG' || t === 'JPEG') return 'bg-violet-500/10 text-violet-600 dark:text-violet-400';
   return 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400';
 }
 
@@ -167,7 +166,7 @@ export default function Sidebar({
               ref={fileInputRef}
               type="file"
               multiple
-              accept=".pdf,.docx,.txt,.png,.jpg,.jpeg"
+              accept=".pdf,.docx,.txt"
               hidden
               onChange={(e) => {
                 const files = Array.from(e.target.files || []);
@@ -186,7 +185,7 @@ export default function Sidebar({
                 Drop files or click to upload
               </span>
               <span className="text-[10px] text-ink-muted">
-                PDF · DOCX · TXT · PNG · JPG · Max {maxUploadMb} MB
+                PDF · DOCX · TXT · Max {maxUploadMb} MB
               </span>
             </button>
           </div>
@@ -285,15 +284,11 @@ export default function Sidebar({
                               </>
                             ) : isError ? (
                               <span
-                                className={`inline-flex items-center gap-1 ${
-                                  doc.error_code === 'ocr_unavailable'
-                                    ? 'text-amber-600 dark:text-amber-400'
-                                    : 'text-red-500'
-                                }`}
-                                title={doc.error_code === 'ocr_unavailable' ? 'Image text extraction unavailable' : doc.error}
+                                className="inline-flex items-center gap-1 text-red-500"
+                                title={doc.error}
                               >
                                 <AlertCircle size={10} />
-                                {doc.error_code === 'ocr_unavailable' ? 'Retry needed' : 'Error'}
+                                Error
                               </span>
                             ) : (
                               <>
@@ -317,9 +312,7 @@ export default function Sidebar({
                           {isError && doc.error && (
                             <div className="mt-1 flex items-center justify-between gap-2">
                               <p className="text-[10px] leading-snug text-ink-muted">
-                                {doc.error_code === 'ocr_unavailable'
-                                  ? 'Image reading is temporarily unavailable on the server.'
-                                  : doc.error}
+                                {doc.error}
                               </p>
                               <button
                                 onClick={() => onRetryDoc(doc.id)}

@@ -151,7 +151,7 @@ export default function WelcomeScreen({ onGetStarted, darkMode, onToggleTheme })
             <section className="mx-auto max-w-3xl text-center">
               <div className="enter-rise stagger-1 inline-flex items-center gap-2 rounded-full border border-line bg-surface/85 px-4 py-1.5 text-xs font-medium text-ink-secondary shadow-soft backdrop-blur-sm">
                 <span className="h-2 w-2 rounded-full bg-ground" />
-                Calm, Verifiable Document Intelligence · PDF, DOCX, TXT, PNG &amp; JPG
+                Calm, Verifiable Document Intelligence · PDF, DOCX &amp; TXT
               </div>
 
               <h1 className="enter-rise stagger-2 mt-6 font-display text-4xl font-bold leading-[1.08] tracking-tight text-ink sm:text-6xl">

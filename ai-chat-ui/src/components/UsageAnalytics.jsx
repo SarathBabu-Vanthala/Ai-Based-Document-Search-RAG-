@@ -14,7 +14,6 @@ const TYPE_COLORS = {
   PDF: '#18a0e2',   // crisp sky blue
   DOCX: '#8b5cf6',  // soft violet
   TXT: '#ec4899',   // subtle rose pink
-  IMG: '#10b981',   // mint emerald for PNG/JPG
 };
 
 function computeUsageLevel(score) {
@@ -86,25 +85,21 @@ export default function UsageAnalytics({ documents = [], chats = [], health = nu
 
     const citationRate = totalAnswers > 0 ? Math.round((groundedAnswers / totalAnswers) * 100) : 0;
 
-    const typeCounts = { PDF: 0, DOCX: 0, TXT: 0, IMG: 0 };
+    const typeCounts = { PDF: 0, DOCX: 0, TXT: 0 };
     for (const d of readyDocs) {
       const ext = (d.file_type || d.filename?.split('.').pop() || '').toUpperCase();
-      if (ext === 'PNG' || ext === 'JPG' || ext === 'JPEG') typeCounts.IMG += 1;
-      else if (ext in typeCounts) typeCounts[ext] += 1;
+      if (ext in typeCounts) typeCounts[ext] += 1;
       else typeCounts.TXT += 1;
     }
 
     const topDocs = [...readyDocs]
       .sort((a, b) => (b.chunk_count || 0) - (a.chunk_count || 0))
       .slice(0, 5)
-      .map((d) => {
-        const rawExt = (d.file_type || 'TXT').toUpperCase();
-        return {
-          name: d.filename || d.name || 'Document',
-          chunks: d.chunk_count || 0,
-          type: rawExt === 'PNG' || rawExt === 'JPG' || rawExt === 'JPEG' ? 'IMG' : rawExt,
-        };
-      });
+      .map((d) => ({
+        name: d.filename || d.name || 'Document',
+        chunks: d.chunk_count || 0,
+        type: (d.file_type || 'TXT').toUpperCase(),
+      }));
 
     const docScore = Math.min(30, readyDocs.length * 6);
     const chunkScore = Math.min(20, totalChunks * 1.2);
@@ -153,7 +148,7 @@ export default function UsageAnalytics({ documents = [], chats = [], health = nu
   const aLine = metrics.days.map((d, i) => `${i === 0 ? 'M' : 'L'} ${txAt(i).toFixed(1)} ${tyAt(d.answers).toFixed(1)}`).join(' ');
 
   // Donut segments
-  const donutTotal = metrics.typeCounts.PDF + metrics.typeCounts.DOCX + metrics.typeCounts.TXT + metrics.typeCounts.IMG;
+  const donutTotal = metrics.typeCounts.PDF + metrics.typeCounts.DOCX + metrics.typeCounts.TXT;
   const radius = 38;
   const circumference = 2 * Math.PI * radius;
   const donutSegments = Object.entries(metrics.typeCounts)

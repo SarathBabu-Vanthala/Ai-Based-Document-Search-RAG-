@@ -7,7 +7,6 @@ import {
   FileSearch,
   FileText,
   FlaskConical,
-  Image as ImageIcon,
   Layers,
   MessageSquareText,
   ShieldCheck,
@@ -18,9 +17,9 @@ import {
 
 const FEATURES = [
   {
-    icon: ImageIcon,
-    title: 'Multi-Format & Vision OCR',
-    desc: 'Supports PDF, DOCX, TXT, PNG, and JPG/JPEG. Uses Gemini Vision OCR for images and scanned PDF pages so text, tables, and details are preserved.',
+    icon: FileText,
+    title: 'Multi-Format Parsing',
+    desc: 'Reliably extracts text, headings, and tables from PDF, DOCX, and TXT files while preserving page numbers and document structure.',
     tint: 'bg-violet-500/10 text-violet-600 dark:text-violet-400',
   },
   {
@@ -38,7 +37,7 @@ const FEATURES = [
   {
     icon: MessageSquareText,
     title: 'Smart Conversations',
-    desc: 'Understands multi-turn follow-ups, broad summaries ("what info is in the image?"), and shorthand queries, streamed live via SSE.',
+    desc: 'Understands multi-turn follow-ups, broad summaries ("what is this document about?"), and shorthand queries, streamed live via SSE.',
     tint: 'bg-pink-500/10 text-pink-600 dark:text-pink-400',
   },
   {
@@ -79,7 +78,7 @@ const USE_CASES = [
 ];
 
 const STEPS = [
-  { num: '01', label: 'Upload', sub: 'PDF, DOCX, TXT, PNG, JPG' },
+  { num: '01', label: 'Upload', sub: 'PDF, DOCX, TXT' },
   { num: '02', label: 'Index', sub: 'Clean, chunk & embed' },
   { num: '03', label: 'Ask', sub: 'Natural or follow-up' },
   { num: '04', label: 'Verify', sub: 'Cited source passages' },
@@ -142,7 +141,7 @@ export default function AboutModal({ open, onClose }) {
               What This Website Does
             </h3>
             <p className="mt-2 text-sm leading-relaxed text-ink-secondary">
-              KnowledgeAI turns your static files—reports, notes, resumes, invoices, and images—into
+              KnowledgeAI turns your static files—reports, notes, resumes, and contracts—into
               an interactive, searchable knowledge base. Instead of manually reading through pages,
               ask questions in plain language and receive structured answers grounded strictly in
               your uploaded documents with clickable source citations.
@@ -227,7 +226,7 @@ export default function AboutModal({ open, onClose }) {
             <div className="flex flex-wrap items-center gap-1.5">
               <FileText size={14} className="text-accent" />
               <span className="font-semibold text-ink">Supported:</span>
-              {['PDF', 'DOCX', 'TXT', 'PNG', 'JPG', 'JPEG'].map((fmt) => (
+              {['PDF', 'DOCX', 'TXT'].map((fmt) => (
                 <span
                   key={fmt}
                   className="rounded-md border border-line bg-surface px-2 py-0.5 font-mono text-[10px] font-semibold text-ink-secondary"
