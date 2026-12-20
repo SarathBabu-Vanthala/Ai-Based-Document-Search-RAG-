@@ -352,6 +352,23 @@
   animation-delay: 0.28s;
 }
 
+/* Smooth one-by-one arrival for citations and follow-up chips */
+@keyframes chipArrive {
+  0% {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.chip-arrive {
+  opacity: 0;
+  animation: chipArrive 0.34s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

@@ -6,6 +6,7 @@ import base64
 import hashlib
 import io
 import logging
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -81,7 +82,7 @@ def _normalize_image_for_ocr(data: bytes, ext: str) -> tuple[bytes, str]:
             img.verify()
         with Image.open(io.BytesIO(data)) as img:
             img = ImageOps.exif_transpose(img)
-            max_side = 3072
+            max_side = 2048
             if max(img.size) > max_side:
                 img.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
 
@@ -139,37 +140,52 @@ def _extract_image_with_gemini(
         },
     }
 
-    try:
-        res = requests.post(
-            url,
-            headers={
-                "x-goog-api-key": gemini_api_key,
-                "Content-Type": "application/json",
-            },
-            json=payload,
-            timeout=90,
-        )
-    except Exception as exc:
-        logger.error("Gemini Vision request failed: %s", type(exc).__name__)
-        raise IngestionError(
-            "Could not reach Gemini Vision OCR service. Please check your network and retry.",
-            code="ocr_network_error",
-        ) from exc
+    last_error: IngestionError | None = None
+    for attempt in range(2):
+        try:
+            res = requests.post(
+                url,
+                headers={
+                    "x-goog-api-key": gemini_api_key,
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+                timeout=90,
+            )
+        except Exception as exc:
+            logger.error("Gemini Vision attempt %d failed: %s", attempt + 1, type(exc).__name__)
+            last_error = IngestionError(
+                "Could not reach the image extraction service. Please check your connection and tap Retry.",
+                code="ocr_network_error",
+            )
+            if attempt == 0:
+                time.sleep(1.2)
+                continue
+            raise last_error from exc
 
-    if res.status_code != 200:
-        logger.error("Gemini Vision API returned HTTP %s (model=%s)", res.status_code, gemini_model)
-        raise IngestionError(
-            f"Image OCR service returned HTTP {res.status_code}. Please verify your Gemini API key and quota.",
-            code="ocr_api_error",
-        )
+        if res.status_code in {429, 500, 502, 503, 504} and attempt == 0:
+            logger.warning("Gemini Vision transient HTTP %s; retrying once...", res.status_code)
+            time.sleep(1.5)
+            continue
 
-    data = res.json()
-    candidates = data.get("candidates") or []
-    if not candidates:
-        return ""
-    parts = candidates[0].get("content", {}).get("parts") or []
-    text = "".join(str(p.get("text") or "") for p in parts if not p.get("thought"))
-    return clean_text(text)
+        if res.status_code != 200:
+            logger.error("Gemini Vision API returned HTTP %s (model=%s)", res.status_code, gemini_model)
+            raise IngestionError(
+                "Image text extraction failed temporarily. Please tap Retry or try a clearer image.",
+                code="ocr_api_error",
+            )
+
+        data = res.json()
+        candidates = data.get("candidates") or []
+        if not candidates:
+            return ""
+        parts = candidates[0].get("content", {}).get("parts") or []
+        text = "".join(str(p.get("text") or "") for p in parts if not p.get("thought"))
+        return clean_text(text)
+
+    if last_error is not None:
+        raise last_error
+    return ""
 
 
 def _render_pdf_page_png(pdf_path: Path, page_index_zero_based: int, scale: float = 2.2) -> bytes | None:

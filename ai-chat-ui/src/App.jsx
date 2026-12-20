@@ -90,6 +90,7 @@ export default function App({
   const fileInputRef = useRef(null);
   const abortRef = useRef(null);
   const toastTimerRef = useRef(null);
+  const typewriterTimerRef = useRef(null);
 
   const showToast = useCallback((opts) => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -168,12 +169,13 @@ export default function App({
     return () => clearInterval(timer);
   }, [hasProcessing, refreshBackendState]);
 
-  // Stop speech synthesis on unmount
+  // Stop speech synthesis & typing timers on unmount
   useEffect(() => {
     return () => {
       window.speechSynthesis?.cancel();
       abortRef.current?.abort();
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (typewriterTimerRef.current) clearInterval(typewriterTimerRef.current);
     };
   }, []);
 
@@ -422,11 +424,26 @@ export default function App({
     }
   };
 
-  // ── Messaging + Real SSE Streaming ────────────────────────────────────
+  // ── Messaging + Real SSE Streaming with Smooth Arriving Typewriter ────
+  const stopGeneration = () => {
+    abortRef.current?.abort();
+    if (typewriterTimerRef.current) {
+      clearInterval(typewriterTimerRef.current);
+      typewriterTimerRef.current = null;
+    }
+    setLoading(false);
+    setStreaming(false);
+  };
+
   const runStreamForChat = async (targetChatId, promptText, historyPayload) => {
     const assistantMsgId = Date.now() + Math.random();
     const controller = new AbortController();
     abortRef.current = controller;
+
+    if (typewriterTimerRef.current) {
+      clearInterval(typewriterTimerRef.current);
+      typewriterTimerRef.current = null;
+    }
 
     setLoading(true);
     setStreaming(false);
@@ -451,6 +468,52 @@ export default function App({
           : c
       )
     );
+
+    // Smooth word-by-word arriving queue driven by real incoming SSE deltas
+    const state = { target: '', shown: 0, streamDone: false, errored: false };
+
+    const flushSlice = (textSlice) => {
+      setChats((prev) =>
+        prev.map((c) =>
+          c.id === targetChatId
+            ? {
+                ...c,
+                messages: c.messages.map((m) =>
+                  m.id === assistantMsgId ? { ...m, content: textSlice } : m
+                ),
+              }
+            : c
+        )
+      );
+    };
+
+    const ensureTypewriterRunning = () => {
+      if (typewriterTimerRef.current) return;
+      typewriterTimerRef.current = setInterval(() => {
+        const pending = state.target.length - state.shown;
+        if (pending > 0) {
+          // Adaptive step: glide smoothly word-by-word without lagging on long answers
+          let step;
+          if (pending > 300) {
+            step = Math.ceil(pending / 14);
+          } else {
+            const nextSpace = state.target.indexOf(' ', state.shown + 1);
+            if (nextSpace !== -1 && nextSpace - state.shown <= 12) {
+              step = nextSpace - state.shown + 1;
+            } else {
+              step = Math.min(pending, 4);
+            }
+          }
+          state.shown = Math.min(state.target.length, state.shown + Math.max(1, step));
+          flushSlice(state.target.slice(0, state.shown));
+        } else if (state.streamDone || state.errored) {
+          clearInterval(typewriterTimerRef.current);
+          typewriterTimerRef.current = null;
+          setLoading(false);
+          setStreaming(false);
+        }
+      }, 24);
+    };
 
     try {
       await api.streamChat(
@@ -488,27 +551,29 @@ export default function App({
           },
           onDelta: (textChunk) => {
             setStreaming(true);
-            setChats((prev) =>
-              prev.map((c) =>
-                c.id === targetChatId
-                  ? {
-                      ...c,
-                      messages: c.messages.map((m) =>
-                        m.id === assistantMsgId
-                          ? { ...m, content: (m.content || '') + textChunk }
-                          : m
-                      ),
-                    }
-                  : c
-              )
-            );
+            state.target += textChunk;
+            ensureTypewriterRunning();
           },
           onDone: () => {
-            setStreaming(false);
+            state.streamDone = true;
+            if (!typewriterTimerRef.current && state.shown >= state.target.length) {
+              setLoading(false);
+              setStreaming(false);
+            }
           },
         }
       );
+      state.streamDone = true;
+      if (!typewriterTimerRef.current && state.shown >= state.target.length) {
+        setLoading(false);
+        setStreaming(false);
+      }
     } catch (err) {
+      state.errored = true;
+      if (typewriterTimerRef.current) {
+        clearInterval(typewriterTimerRef.current);
+        typewriterTimerRef.current = null;
+      }
       if (err.name === 'AbortError') {
         showToast({ type: 'info', message: 'Generation stopped.' });
       } else {
@@ -534,10 +599,10 @@ export default function App({
           )
         );
       }
-    } finally {
-      abortRef.current = null;
       setLoading(false);
       setStreaming(false);
+    } finally {
+      abortRef.current = null;
     }
   };
 
@@ -705,7 +770,7 @@ export default function App({
           value={input}
           onChange={setInput}
           onSend={() => handleSendMessage()}
-          onStop={() => abortRef.current?.abort()}
+          onStop={stopGeneration}
           busy={loading || streaming}
           selectedDocNames={selectedDocNames}
           totalReadyDocs={readyDocs.length}

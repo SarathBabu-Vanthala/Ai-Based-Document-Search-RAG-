@@ -156,11 +156,13 @@ export default function MessageBubble({
           {!isUser && !isStreaming && (uniqueSources.length > 0 || message.confidence) && (
             <div className="mt-3.5 border-t border-line pt-3">
               <div className="flex flex-wrap items-center gap-1.5">
-                <ConfidenceBadge
-                  confidence={message.confidence}
-                  grounded={message.grounded}
-                  mode={message.mode}
-                />
+                <div className="chip-arrive">
+                  <ConfidenceBadge
+                    confidence={message.confidence}
+                    grounded={message.grounded}
+                    mode={message.mode}
+                  />
+                </div>
                 {uniqueSources.slice(0, 5).map((src, idx) => {
                   const refNum = src.ref || idx + 1;
                   const active = expandedRef === idx;
@@ -168,7 +170,8 @@ export default function MessageBubble({
                     <button
                       key={`${src.doc_id || src.doc}-${refNum}-${idx}`}
                       onClick={() => setExpandedRef(active ? null : idx)}
-                      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-[11px] transition ${
+                      style={{ animationDelay: `${(idx + 1) * 70}ms` }}
+                      className={`chip-arrive inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-[11px] transition ${
                         active
                           ? 'border-accent bg-accent-soft text-accent'
                           : 'border-line bg-canvas text-ink-secondary hover:border-line-strong hover:text-ink'
@@ -291,11 +294,12 @@ export default function MessageBubble({
         {/* Follow-up suggestions on latest AI message */}
         {!isUser && isLast && !isStreaming && message.follow_ups?.length > 0 && (
           <div className="mt-2.5 flex flex-wrap gap-1.5 pl-1">
-            {message.follow_ups.map((q) => (
+            {message.follow_ups.map((q, idx) => (
               <button
                 key={q}
                 onClick={() => onAskFollowUp(q)}
-                className="rounded-full border border-line bg-surface px-3 py-1 text-xs text-ink-secondary transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
+                style={{ animationDelay: `${idx * 80}ms` }}
+                className="chip-arrive rounded-full border border-line bg-surface px-3 py-1 text-xs text-ink-secondary transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
               >
                 {q}
               </button>
