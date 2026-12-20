@@ -1,39 +1,96 @@
-import { useState, useEffect } from "react";
-import App from "./App";
-import WelcomeScreen from "./WelcomeScreen";
+import { useCallback, useEffect, useState } from 'react';
+import App from './App';
+import PageIntro from './components/PageIntro';
+import WelcomeScreen from './components/WelcomeScreen';
 
-export default function Root(){
+const CONFIG_KEY = 'knowledgeai_config_v2';
+const THEME_KEY = 'knowledgeai_theme_wunder_v1';
 
-  // check if user already configured before
-  const [config,setConfig] = useState(()=>{
-    const saved = localStorage.getItem("knowledge_config");
-    return saved ? JSON.parse(saved) : null;
+export default function Root() {
+  const [darkMode, setDarkMode] = useState(() => {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === 'dark') return true;
+    if (saved === 'light') return false;
+    return false; // Default to crisp WunderUI white + sky-blue theme
   });
 
-  console.log("CONFIG:", config);
+  const [config, setConfig] = useState(() => {
+    try {
+      const saved = localStorage.getItem(CONFIG_KEY);
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
+  });
 
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode);
+    try {
+      localStorage.setItem(THEME_KEY, darkMode ? 'dark' : 'light');
+    } catch {
+      // Ignore storage errors in restricted environments
+    }
+  }, [darkMode]);
 
-  const handleGetStarted = (data) => {
-    // save config
-    localStorage.setItem("knowledge_config", JSON.stringify(data));
+  const [pendingPrompt, setPendingPrompt] = useState('');
+  const [appRevealed, setAppRevealed] = useState(false);
+  const handleRevealStart = useCallback(() => setAppRevealed(true), []);
 
-    // switch UI
-    setConfig(data);
+  const handleGetStarted = (nextConfig, initialPrompt = '') => {
+    try {
+      localStorage.setItem(CONFIG_KEY, JSON.stringify(nextConfig));
+    } catch {
+      // Ignore storage errors
+    }
+    setPendingPrompt(initialPrompt);
+    setConfig(nextConfig);
   };
 
-  // ⭐ THIS decides which UI shows
-  if(!config){
-    return <WelcomeScreen onGetStarted={handleGetStarted} />;
+  const handleUpdateConfig = (nextConfig) => {
+    try {
+      localStorage.setItem(CONFIG_KEY, JSON.stringify(nextConfig));
+    } catch {
+      // Ignore storage errors
+    }
+    setConfig(nextConfig);
+  };
+
+  const revealClass = appRevealed
+    ? 'opacity-100 translate-y-0 transition-all duration-500 ease-out'
+    : 'opacity-0 translate-y-2 pointer-events-none';
+
+  if (!config) {
+    return (
+      <>
+        <PageIntro onRevealStart={handleRevealStart} />
+        <div className={revealClass}>
+          <WelcomeScreen
+            darkMode={darkMode}
+            onToggleTheme={() => setDarkMode((d) => !d)}
+            onGetStarted={handleGetStarted}
+          />
+        </div>
+      </>
+    );
   }
 
   return (
-  <App
-    userConfig={config}
-    goHome={()=>{
-      localStorage.removeItem("knowledge_config");
-      setConfig(null);
-    }}
-  />
-);
-
+    <>
+      <PageIntro onRevealStart={handleRevealStart} />
+      <div className={`h-full ${revealClass}`}>
+        <App
+          userConfig={config}
+          onUpdateConfig={handleUpdateConfig}
+          darkMode={darkMode}
+          onToggleTheme={() => setDarkMode((d) => !d)}
+          initialPrompt={pendingPrompt}
+          onConsumeInitialPrompt={() => setPendingPrompt('')}
+          onGoHome={() => {
+            localStorage.removeItem(CONFIG_KEY);
+            setConfig(null);
+          }}
+        />
+      </div>
+    </>
+  );
 }

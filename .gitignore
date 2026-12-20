@@ -1,6 +1,7 @@
 # Python
 __pycache__/
 *.pyc
+.pytest_cache/
 
 # Virtual environment
 venv/
@@ -11,6 +12,8 @@ venv/
 # Runtime / AI index files
 vector.index
 metadata.pkl
+trash.pkl
+rag_index/
 
 # User uploaded data
 uploaded_docs/
@@ -18,3 +21,7 @@ uploaded_docs_trash/
 
 # Env files
 .env
+
+# Frontend
+ai-chat-ui/node_modules/
+ai-chat-ui/dist/

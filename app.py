@@ -1,799 +1,842 @@
+"""KnowledgeAI FastAPI application — modular hybrid RAG backend."""
+
+from __future__ import annotations
+
+import json
+import logging
 import os
-from dotenv import load_dotenv
-
-load_dotenv()
-
-os.environ["TOKENIZERS_PARALLELISM"] = "false"
-
-GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-
-from fastapi import FastAPI, UploadFile, File, BackgroundTasks
-
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+import shutil
+import uuid
+from collections import OrderedDict
+from collections.abc import Iterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import Lock
+from typing import Any
 
-import faiss
-import pickle
-import numpy as np
-import requests
+from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
-import hashlib
-
-DIM = 384   # fixed dimension for FAISS
-
-from PyPDF2 import PdfReader
-import docx
-
-from clean import clean_text
-from chunk import chunk_text
-# ================= APP =================
-app = FastAPI(title="KnowledgeAI FINAL WORKING")
-
-from fastapi.responses import JSONResponse
-from fastapi import Request
-
-@app.exception_handler(Exception)
-async def global_exception_handler(request: Request, exc: Exception):
-    print("🔥 BACKEND ERROR:", str(exc))   # keep error in terminal only
-
-    return JSONResponse(
-        status_code=500,
-        content={
-            "reply": "Something went wrong. Please try again.",
-            "confidence": "Low",
-            "sources": []
-        }
-    )
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+from backend.chunking import chunk_pages
+from backend.config import Settings, configure_logging, load_settings, safe_resolve_within
+from backend.embeddings import create_embedding_backend
+from backend.export import export_conversation_pdf, export_conversation_txt
+from backend.ingestion import (
+    ALLOWED_EXTENSIONS,
+    IngestionError,
+    compute_sha256,
+    extract_document,
+    validate_filename_extension,
 )
-@app.get("/")
-def root():
-    return {
-        "status": "KnowledgeAI backend running",
-        "docs": "/docs",
-        "chat_endpoint": "/chat"
-    }
+from backend.llm import (
+    LLMService,
+    compute_confidence,
+    expand_query_abbreviations,
+    format_citations,
+    generate_starter_questions,
+    is_greeting_or_smalltalk,
+    is_overview_or_meta_query,
+    normalize_history,
+)
+from backend.retrieval import HybridVectorStore
+from backend.store import DocumentStore, utc_now_iso
 
-UPLOAD_DIR="uploaded_docs"
-TRASH_DIR="uploaded_docs_trash"
-os.makedirs(TRASH_DIR,exist_ok=True)
-
-INDEX_PATH="vector.index"
-META_PATH="metadata.pkl"
-
-TRASH_PATH="trash.pkl"
-
-if os.path.exists(TRASH_PATH):
-    trash_docs = pickle.load(open(TRASH_PATH,"rb"))
-else:
-    trash_docs = []
+settings: Settings = load_settings()
+logger = configure_logging(settings.log_level)
 
 
-os.makedirs(UPLOAD_DIR,exist_ok=True)
-app.mount("/files",StaticFiles(directory=UPLOAD_DIR),name="files")
+class AppRuntime:
+    """Encapsulates mutable backend services for clean testing and restart safety."""
+
+    def __init__(self, cfg: Settings) -> None:
+        self.settings = cfg
+        self.embedder = create_embedding_backend(cfg.embedding_provider, cfg.embedding_model)
+        self.doc_store = DocumentStore(cfg.catalog_path)
+        self.vector_store = HybridVectorStore(
+            embedding_backend=self.embedder,
+            index_path=cfg.index_path,
+            chunks_path=cfg.chunks_path,
+            vectorizer_path=cfg.vectorizer_path,
+            meta_path=cfg.index_meta_path,
+        )
+        self.llm = LLMService(cfg)
+        self._sessions: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._session_lock = Lock()
+
+        self._bootstrap_existing_files()
+
+    def _bootstrap_existing_files(self) -> None:
+        """
+        Register any untracked files already in uploaded_docs/ and rebuild
+        the index if the embedding backend fingerprint changed between runs.
+        """
+        cfg = self.settings
+        known_stored = {d.get("stored_name") for d in self.doc_store.list_active()}
+        known_stored |= {d.get("stored_name") for d in self.doc_store.list_trashed()}
+
+        for entry in sorted(cfg.upload_dir.iterdir()):
+            if not entry.is_file() or entry.name.startswith("."):
+                continue
+            if entry.suffix.lower() not in ALLOWED_EXTENSIONS:
+                continue
+            if entry.name in known_stored:
+                continue
+            doc_id = uuid.uuid4().hex[:12]
+            self.doc_store.upsert(
+                doc_id,
+                {
+                    "filename": entry.name,
+                    "stored_name": entry.name,
+                    "file_type": entry.suffix.lstrip(".").upper(),
+                    "size_bytes": entry.stat().st_size,
+                    "status": "queued",
+                    "progress": 10,
+                    "uploaded_at": utc_now_iso(),
+                },
+            )
+            self.index_document_sync(doc_id)
+
+        if self.vector_store.needs_reindex:
+            logger.info("Rebuilding vector index for active documents due to provider/state change.")
+            for doc in self.doc_store.list_active():
+                if doc.get("status") in {"ready", "queued", "processing"}:
+                    self.index_document_sync(doc["id"])
+
+    def get_session(self, session_id: str) -> dict[str, Any]:
+        sid = (session_id or "default")[:80]
+        with self._session_lock:
+            if sid in self._sessions:
+                self._sessions.move_to_end(sid)
+                return self._sessions[sid]
+            while len(self._sessions) >= self.settings.max_sessions:
+                self._sessions.popitem(last=False)
+            state: dict[str, Any] = {"last_query": "", "turn_count": 0}
+            self._sessions[sid] = state
+            return state
+
+    def index_document_sync(self, doc_id: str) -> dict[str, Any] | None:
+        """Extract, clean, chunk, embed, and atomically index a document."""
+        doc = self.doc_store.get(doc_id)
+        if not doc or doc.get("status") == "trashed":
+            return None
+
+        self.doc_store.update(doc_id, status="processing", progress=25, error=None, error_code=None)
+        stored_name = doc.get("stored_name") or doc.get("filename") or ""
+        try:
+            file_path = safe_resolve_within(self.settings.upload_dir, stored_name)
+            if not file_path.exists():
+                raise IngestionError("Stored file could not be found on disk.", code="missing_file")
+
+            extraction = extract_document(
+                doc["filename"],
+                file_path,
+                gemini_api_key=self.settings.gemini_api_key,
+                gemini_model=self.settings.gemini_model,
+            )
+            self.doc_store.update(doc_id, progress=55, page_count=extraction.page_count, total_chars=extraction.total_chars)
+
+            raw_chunks = chunk_pages(
+                [(p.page, p.text) for p in extraction.pages],
+                chunk_size=self.settings.chunk_size,
+                overlap=self.settings.chunk_overlap,
+            )
+            if not raw_chunks:
+                raise IngestionError("No indexable text chunks could be created from this document.", code="empty_document")
+
+            headings = list(dict.fromkeys(c.heading for c in raw_chunks if c.heading))[:16]
+            chunk_records = [
+                {
+                    "doc_id": doc_id,
+                    "filename": doc["filename"],
+                    "page": c.page,
+                    "heading": c.heading,
+                    "chunk_index": c.chunk_index,
+                    "text": c.text,
+                }
+                for c in raw_chunks
+            ]
+
+            self.doc_store.update(doc_id, progress=80)
+            self.vector_store.add_document_chunks(doc_id, chunk_records)
+
+            return self.doc_store.update(
+                doc_id,
+                status="ready",
+                progress=100,
+                file_hash=extraction.file_hash,
+                file_type=extraction.file_type,
+                page_count=extraction.page_count,
+                chunk_count=len(chunk_records),
+                total_chars=extraction.total_chars,
+                headings=headings,
+                indexed_at=utc_now_iso(),
+                error=None,
+                error_code=None,
+            )
+        except IngestionError as exc:
+            logger.warning("Ingestion error for %s (%s): %s", doc.get("filename"), exc.code, exc.message)
+            self.vector_store.remove_document(doc_id)
+            return self.doc_store.update(
+                doc_id,
+                status="error",
+                progress=0,
+                error=exc.message,
+                error_code=exc.code,
+            )
+        except Exception as exc:
+            logger.exception("Unexpected error indexing %s", doc.get("filename"))
+            self.vector_store.remove_document(doc_id)
+            return self.doc_store.update(
+                doc_id,
+                status="error",
+                progress=0,
+                error=f"Processing failed: {type(exc).__name__}. Please try re-uploading the file.",
+                error_code="processing_error",
+            )
+
+    def resolve_allowed_doc_ids(self, selected: list[str] | None) -> set[str] | None:
+        """
+        Convert client-supplied document identifiers (doc_id or exact filename)
+        into exact ready doc_ids. Returns None if no filter was specified (search all ready docs).
+        """
+        ready_ids = self.doc_store.list_ready_ids()
+        if not selected:
+            return ready_ids if ready_ids else set()
+
+        matched: set[str] = set()
+        for item in selected:
+            clean = str(item).strip()
+            if not clean:
+                continue
+            doc = self.doc_store.resolve(clean, include_trashed=False)
+            if doc and doc["id"] in ready_ids:
+                matched.add(doc["id"])
+        return matched
 
 
+runtime: AppRuntime | None = None
 
 
-# ================= VECTOR STORE =================
-if os.path.exists(INDEX_PATH):
-    index=faiss.read_index(INDEX_PATH)
-    metadata=pickle.load(open(META_PATH,"rb"))
-else:
-    index=faiss.IndexFlatL2(DIM)
-    metadata=[]
-
-index_lock = Lock()
-user_memory_store = {}
+def get_runtime() -> AppRuntime:
+    global runtime
+    if runtime is None:
+        runtime = AppRuntime(settings)
+    return runtime
 
 
-
-# ================= REQUEST =================
 class ChatRequest(BaseModel):
-    message:str
-    history:list|None=None
-    docs:list[str]|None=None
-    config:dict|None=None   # ⭐ NEW
+    message: str = Field(..., min_length=1, max_length=4000)
+    history: list[dict[str, Any]] | None = None
+    docs: list[str] | None = None
+    config: dict[str, Any] | None = None
 
 
-# ===== LIGHTWEIGHT CLOUD EMBEDDING (NO MODEL LOAD) =====
- # keep dimension fixed for FAISS
+class ExportRequest(BaseModel):
+    title: str = "KnowledgeAI Conversation"
+    messages: list[dict[str, Any]] = Field(default_factory=list)
 
-def embed(text: str):
-    text = text.lower()
-    h = hashlib.sha256(text.encode()).digest()
 
-    # create deterministic pseudo-vector
-    vec = np.frombuffer(h * (DIM // len(h) + 1), dtype=np.uint8)[:DIM]
-    vec = vec.astype("float32")
+def create_app(custom_settings: Settings | None = None) -> FastAPI:
+    global runtime, settings
+    cfg = custom_settings or settings
+    settings = cfg
+    cfg.ensure_dirs()
 
-    # normalize
-    norm = np.linalg.norm(vec)
-    if norm > 0:
-        vec = vec / norm
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        global runtime
+        runtime = AppRuntime(cfg)
+        logger.info(
+            "KnowledgeAI started | embeddings=%s (%s) | llm_configured=%s (%s)",
+            runtime.embedder.provider,
+            runtime.embedder.model_name,
+            runtime.llm.is_configured,
+            runtime.llm.active_model,
+        )
+        yield
 
-    return np.array([vec]).astype("float32")
-# ================= QUERY NORMALIZER =================
-def normalize_query(q: str):
+    application = FastAPI(
+        title="KnowledgeAI RAG API",
+        version="2.0.0",
+        description="Hybrid RAG document search and conversational knowledge retrieval backend.",
+        lifespan=lifespan,
+    )
 
-    q = q.lower().strip()
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(cfg.cors_origins),
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
-    # remove symbols that break matching
-    q = q.replace("-", " ")
+    application.mount("/files", StaticFiles(directory=str(cfg.upload_dir)), name="files")
 
-    # remove duplicate spaces
-    q = " ".join(q.split())
+    @application.middleware("http")
+    async def add_security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        return response
 
-    # 🔥 synonym expansion
-    synonyms = {
-        "dl": "deep learning",
-        "ml": "machine learning",
-        "ai": "artificial intelligence"
-    }
-
-    words = q.split()
-    words = [synonyms.get(w, w) for w in words]
-
-    return " ".join(words)
-
-# ================= PRO INTENT ENGINE =================
-def detect_intent(q:str):
-
-    q=q.lower()
-
-    if any(x in q for x in [
-    "in short","short","brief","summary",
-    "in sort","shortly","quick"
-    ]):
-        return "short"
-    
-    if any(x in q for x in ["what is","define","meaning"]):
-        return "definition"
-
-    if any(x in q for x in ["steps","process","how to","workflow"]):
-        return "steps"
-
-    if any(x in q for x in ["difference","vs","compare","comparison"]):
-        return "compare"
-
-    if any(x in q for x in ["list","types","examples","features"]):
-        return "list"
-
-    return "explain"
-
-# ================= SEMANTIC FOLLOW-UP DETECTOR =================
-def is_followup(new_vec, session_memory):
-
-    last_vec = session_memory.get("last_vec")
-    if last_vec is None:
-        return False
-
-    try:
-        a = new_vec[0].astype("float32")
-        b = last_vec[0].astype("float32")
-
-        sim = float(
-            np.dot(a, b) /
-            (np.linalg.norm(a) * np.linalg.norm(b))
+    @application.exception_handler(Exception)
+    async def global_exception_handler(request: Request, exc: Exception):
+        logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "An internal server error occurred. Check backend logs for details."},
         )
 
-        print("FOLLOWUP SIMILARITY:", sim)
-        return sim > 0.65
+    # ── Health & Status ───────────────────────────────────────────────────
+    @application.get("/")
+    def root():
+        rt = get_runtime()
+        return {
+            "status": "ok",
+            "service": "KnowledgeAI RAG API",
+            "version": "2.0.0",
+            "docs_url": "/docs",
+            "health_url": "/health",
+            "stats": rt.vector_store.stats(),
+        }
 
-    except Exception as e:
-        print("FOLLOWUP ERROR:", e)
-        return False
+    @application.get("/health")
+    def health():
+        rt = get_runtime()
+        active_docs = rt.doc_store.list_active()
+        sample_files = (
+            sorted(
+                f.name
+                for f in rt.settings.sample_docs_dir.iterdir()
+                if f.is_file() and f.suffix.lower() in ALLOWED_EXTENSIONS
+            )
+            if rt.settings.sample_docs_dir.exists()
+            else []
+        )
+        return {
+            "status": "ok",
+            "llm_configured": rt.llm.is_configured,
+            "llm_provider": rt.settings.llm_provider,
+            "llm_model": rt.llm.active_model,
+            "documents_total": len(active_docs),
+            "documents_ready": sum(1 for d in active_docs if d.get("status") == "ready"),
+            "documents_processing": sum(1 for d in active_docs if d.get("status") in {"queued", "processing"}),
+            "trash_count": len(rt.doc_store.list_trashed()),
+            "index": rt.vector_store.stats(),
+            "sample_docs_available": sample_files,
+            "max_upload_mb": rt.settings.max_upload_bytes // (1024 * 1024),
+        }
 
-# ================= RETRIEVE =================
-def retrieve(vec, selected):
-
-    print("TOTAL INDEX:", index.ntotal)
-    print("SELECTED DOCS:", selected)
-
-    if index.ntotal == 0 or len(metadata)==0:
-        return []
-
-    if not selected:
-        selected_lower = None
-    else:
-        selected_lower = [s.lower() for s in selected]
-
-    with index_lock:
-        _, ids = index.search(vec, 30)
-
-    results = []
-
-    for i in ids[0]:
-
-        if i >= len(metadata):
-            continue
-
-        m = metadata[i]
-        if m.get("deleted"):
-            continue
-
-        # search all docs if none selected
-        if selected_lower:
-            matched = any(s in m["source"].lower() for s in selected_lower)
-            if not matched:
-                continue
+    # ── Document Lifecycle Helpers ────────────────────────────────────────
+    async def _ingest_uploaded_file(upload_file: UploadFile, background_tasks: BackgroundTasks) -> dict[str, Any]:
+        rt = get_runtime()
+        original_name = Path(upload_file.filename or "").name.strip()
+        if not original_name:
+            raise HTTPException(status_code=400, detail="Missing filename.")
 
         try:
-            chunk_vec = np.array(m["vector"])
-            q_vec = vec[0]
+            ext = validate_filename_extension(original_name)
+        except IngestionError as exc:
+            raise HTTPException(status_code=400, detail=exc.message) from exc
 
-            sim = float(
-                np.dot(q_vec, chunk_vec) /
-                (np.linalg.norm(q_vec) * np.linalg.norm(chunk_vec))
+        data = await upload_file.read()
+        if not data:
+            raise HTTPException(status_code=400, detail=f"'{original_name}' is empty (0 bytes).")
+        if len(data) > rt.settings.max_upload_bytes:
+            limit_mb = rt.settings.max_upload_bytes // (1024 * 1024)
+            raise HTTPException(
+                status_code=413,
+                detail=f"'{original_name}' exceeds the {limit_mb} MB upload limit.",
             )
-        except:
-            sim = 0.0
 
-        results.append({
-            "text": m["text"],
-            "source": m["source"],
-            "score": sim,   # placeholder until rerank
-            "vector": m["vector"]
-        })
+        file_hash = compute_sha256(data)
+        existing_active = rt.doc_store.find_by_hash(file_hash, include_trashed=False)
+        if existing_active:
+            return {
+                "status": "duplicate",
+                "duplicate": True,
+                "message": f"'{original_name}' is already uploaded as '{existing_active['filename']}'.",
+                "file": existing_active["filename"],
+                "document": rt.doc_store.public_view(existing_active),
+            }
 
-        if len(results) >= 8:
-            break
+        # Avoid clobbering another active file with the same name but different content
+        doc_id = uuid.uuid4().hex[:12]
+        stored_name = f"{doc_id}_{original_name}"
+        target_path = safe_resolve_within(rt.settings.upload_dir, stored_name)
+        target_path.write_bytes(data)
 
-    print("RETRIEVED CHUNKS:", len(results))
-    return results
-
-
-
-# ================= HISTORY =================
-def build_history(history):
-    if not history:
-        return ""
-    try:
-        return "\n".join([h["text"] for h in history[-4:]])
-    except:
-        return ""
-    
-    
-
-# ================= ADAPTIVE CONTEXT WINDOW (FIXED VERSION) =================
-def build_adaptive_context(query_vec, chunks, max_chars=3000):
-    """
-    Selects most relevant chunks while respecting token/size limits.
-    Uses stored vectors instead of re-embedding text.
-    """
-
-    if not chunks:
-        return []
-
-    q_vec = query_vec[0]  # already embedded outside
-    scored = []
-
-    # ===== UPDATED: Use stored cross-encoder scores only =====
-    for c in chunks:
-        scored.append((1.0, c))  # simple ordering
-
-    # sort by similarity (highest first)
-    scored.sort(key=lambda x: x[0], reverse=True)
-
-    selected = []
-    total_len = 0
-
-    for _, c in scored:
-        l = len(c["text"])
-
-        if total_len + l > max_chars:
-            break
-
-        selected.append(c)
-        total_len += l
-
-    print("ADAPTIVE CONTEXT SIZE:", len(selected))
-    return selected
-
-
-# ================= PROMPT =================
-# ================= MULTI-DOC REASONING PROMPT =================
-def build_prompt(query, history, chunks, session_memory, config=None):
-
-    # ===== DETECT INTENT =====
-    intent = detect_intent(query)
-
-    # ===== GROUP CHUNKS BY DOCUMENT SOURCE =====
-    docs_context = {}
-    for c in chunks:
-        src = c["source"]
-        if src not in docs_context:
-            docs_context[src] = []
-        docs_context[src].append(c["text"])
-
-    # ===== BUILD STRUCTURED CONTEXT =====
-    structured_context = ""
-    for doc, texts in docs_context.items():
-        structured_context += f"\n\n### SOURCE DOCUMENT: {doc}\n"
-        structured_context += "\n".join(texts[:5])  # limit to avoid overload
-
-    # ===== HISTORY =====
-    hist = session_memory["summary"] + "\n" + build_history(history)
-
-    # ===== USER CONFIG PROFILE =====
-    config_text = ""
-    if config:
-        use_case = config.get("useCase", "")
-        doc_type = config.get("docType", "")
-        config_text = f"""
-USER PROFILE:
-Use Case: {use_case}
-Document Type Focus: {doc_type}
-
-Adjust answer style accordingly.
-"""
-
-    # ===== STYLE RULES BASED ON INTENT =====
-    if intent == "short":
-        style_rules = """
-- Give a VERY SHORT answer (1–2 lines max).
-- No explanations.
-- No extra formatting.
-"""
-    else:
-        style_rules = """
-- Always give structured point-to-point answers.
-- Use bullet points when possible.
-- Use numbered steps if explaining a process.
-"""
-
-    # ===== BUILD PROMPT =====
-    prompt = f"""
-You are a professional AI answering from DOCUMENTS.
-
-INTENT MODE: {intent}
-
-STRICT RESPONSE RULES:
-{style_rules}
-- Keep sentences short and clear.
-- DO NOT invent information.
-- ONLY say "I couldn't find information in your documents." if no relevant document content exists.
-
-Conversation Memory:
-{hist}
-
-{config_text}
-
-DOCUMENT KNOWLEDGE BASE:
-{structured_context}
-
-USER QUESTION:
-{query}
-
-FINAL STRUCTURED ANSWER:
-"""
-
-    return prompt
-
-
-# ================= OLLAMA =================
-def generate(prompt):
-
-    try:
-        res = requests.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {GROQ_API_KEY}",
-                "Content-Type": "application/json"
+        record = rt.doc_store.upsert(
+            doc_id,
+            {
+                "filename": original_name,
+                "stored_name": stored_name,
+                "file_hash": file_hash,
+                "file_type": ext.lstrip(".").upper(),
+                "size_bytes": len(data),
+                "page_count": 0,
+                "chunk_count": 0,
+                "total_chars": 0,
+                "status": "queued",
+                "progress": 10,
+                "headings": [],
+                "error": None,
+                "error_code": None,
+                "uploaded_at": utc_now_iso(),
             },
-            json={
-                "model": "llama-3.1-8b-instant",   # fast + free
-                "messages": [
-                    {"role":"user","content":prompt}
-                ],
-                "temperature":0.3
-            },
-            timeout=60
         )
 
-        if res.status_code != 200:
-            print("GROQ ERROR:", res.text)
-            return ""
+        background_tasks.add_task(rt.index_document_sync, doc_id)
+        logger.info("Queued upload '%s' (doc_id=%s, %d bytes)", original_name, doc_id, len(data))
+        return {
+            "status": "queued",
+            "duplicate": False,
+            "file": original_name,
+            "doc_id": doc_id,
+            "document": rt.doc_store.public_view(record),
+        }
 
-        data = res.json()
-        return data["choices"][0]["message"]["content"].strip()
+    # ── Document Endpoints ────────────────────────────────────────────────
+    @application.get("/documents")
+    def list_documents():
+        rt = get_runtime()
+        return [rt.doc_store.public_view(d) for d in rt.doc_store.list_active()]
 
-    except Exception as e:
-        print("GROQ REQUEST ERROR:", e)
-        return ""
+    @application.post("/upload")
+    async def upload_single(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
+        return await _ingest_uploaded_file(file, background_tasks)
 
-# ================= STRUCTURED OUTPUT ENGINE =================
-def format_answer(ans:str,intent:str):
+    @application.post("/upload/batch")
+    async def upload_batch(background_tasks: BackgroundTasks, files: list[UploadFile] = File(...)):
+        results = []
+        for f in files:
+            try:
+                results.append(await _ingest_uploaded_file(f, background_tasks))
+            except HTTPException as exc:
+                results.append(
+                    {
+                        "status": "error",
+                        "file": Path(f.filename or "unknown").name,
+                        "error": exc.detail,
+                    }
+                )
+        return {"results": results}
 
-    if not ans:
-        return ans
+    @application.post("/documents/import-samples")
+    def import_sample_documents(background_tasks: BackgroundTasks):
+        rt = get_runtime()
+        if not rt.settings.sample_docs_dir.exists():
+            raise HTTPException(status_code=404, detail="No sample documents folder found.")
 
-    # clean junk tokens from small models
-    ans = ans.replace("###","").replace("**","")
+        imported: list[dict[str, Any]] = []
+        skipped: list[str] = []
 
-    lines=[l.strip() for l in ans.split("\n") if l.strip()]
+        for sample_path in sorted(rt.settings.sample_docs_dir.iterdir()):
+            if not sample_path.is_file() or sample_path.suffix.lower() not in ALLOWED_EXTENSIONS:
+                continue
+            data = sample_path.read_bytes()
+            file_hash = compute_sha256(data)
+            if rt.doc_store.find_by_hash(file_hash, include_trashed=False):
+                skipped.append(sample_path.name)
+                continue
 
-    # ===== FORCE VISUAL STRUCTURE =====
+            doc_id = uuid.uuid4().hex[:12]
+            stored_name = f"{doc_id}_{sample_path.name}"
+            dst = safe_resolve_within(rt.settings.upload_dir, stored_name)
+            shutil.copy2(sample_path, dst)
 
-    if intent=="list":
-        lines=[f"• {l}" for l in lines]
+            record = rt.doc_store.upsert(
+                doc_id,
+                {
+                    "filename": sample_path.name,
+                    "stored_name": stored_name,
+                    "file_hash": file_hash,
+                    "file_type": sample_path.suffix.lstrip(".").upper(),
+                    "size_bytes": len(data),
+                    "status": "queued",
+                    "progress": 10,
+                    "uploaded_at": utc_now_iso(),
+                },
+            )
+            background_tasks.add_task(rt.index_document_sync, doc_id)
+            imported.append(rt.doc_store.public_view(record))
 
-    elif intent=="steps":
-        lines=[f"{i+1}. {l}" for i,l in enumerate(lines)]
+        return {"imported": imported, "skipped": skipped}
 
-    elif intent=="short":
-        return " ".join(lines[:2])
+    @application.get("/documents/{doc_identifier}/status")
+    def document_status(doc_identifier: str):
+        rt = get_runtime()
+        doc = rt.doc_store.resolve(doc_identifier, include_trashed=True)
+        if not doc:
+            raise HTTPException(status_code=404, detail="Document not found.")
+        return rt.doc_store.public_view(doc)
 
-    # definition/explain remain paragraph style
+    @application.get("/documents/{doc_identifier}/preview")
+    def preview_document(doc_identifier: str):
+        rt = get_runtime()
+        doc = rt.doc_store.resolve(doc_identifier, include_trashed=False)
+        if not doc:
+            raise HTTPException(status_code=404, detail="Document not found.")
 
-    return "\n".join(lines)
+        chunks = rt.vector_store.get_document_chunks(doc["id"])
+        pages_map: dict[int, list[str]] = {}
+        for ch in chunks:
+            page_num = ch.get("page") or 1
+            pages_map.setdefault(page_num, []).append(ch["text"])
 
-# ================= MEMORY SUMMARIZER =================
-def summarize_memory(old_summary,new_history):
+        pages = [
+            {"page": page_num, "text": "\n\n".join(texts)}
+            for page_num, texts in sorted(pages_map.items())
+        ]
+        return {
+            "document": rt.doc_store.public_view(doc),
+            "file_url": f"/files/{doc['stored_name']}",
+            "pages": pages,
+        }
 
-    try:
-        text="\n".join([h["text"] for h in new_history[-6:]])
+    @application.post("/documents/{doc_identifier}/retry")
+    def retry_document(doc_identifier: str, background_tasks: BackgroundTasks):
+        rt = get_runtime()
+        doc = rt.doc_store.resolve(doc_identifier, include_trashed=False)
+        if not doc:
+            raise HTTPException(status_code=404, detail="Document not found.")
+        rt.doc_store.update(doc["id"], status="queued", progress=10, error=None, error_code=None)
+        background_tasks.add_task(rt.index_document_sync, doc["id"])
+        return {"status": "queued", "document": rt.doc_store.public_view(rt.doc_store.get(doc["id"]) or doc)}
 
-        prompt=f"""
-Summarize this conversation shortly so an AI can remember context:
+    @application.delete("/documents/{doc_identifier}")
+    def soft_delete_document(doc_identifier: str):
+        rt = get_runtime()
+        doc = rt.doc_store.resolve(doc_identifier, include_trashed=False)
+        if not doc:
+            raise HTTPException(status_code=404, detail="Document not found.")
 
-Previous Summary:
-{old_summary}
+        stored_name = doc.get("stored_name") or doc["filename"]
+        try:
+            src = safe_resolve_within(rt.settings.upload_dir, stored_name)
+            dst = safe_resolve_within(rt.settings.trash_dir, stored_name)
+            if src.exists():
+                shutil.move(str(src), str(dst))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-New Messages:
-{text}
+        rt.vector_store.remove_document(doc["id"])
+        updated = rt.doc_store.update(doc["id"], status="trashed", progress=0, deleted_at=utc_now_iso())
+        return {
+            "status": "trashed",
+            "doc_id": doc["id"],
+            "file": doc["filename"],
+            "document": rt.doc_store.public_view(updated or doc),
+        }
 
-Give short memory summary:
-"""
+    # ── Trash Endpoints ───────────────────────────────────────────────────
+    @application.get("/trash")
+    def list_trash():
+        rt = get_runtime()
+        return [rt.doc_store.public_view(d) for d in rt.doc_store.list_trashed()]
 
-        res = requests.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {GROQ_API_KEY}",
-                "Content-Type": "application/json"
-            },
-            json={
-                "model": "llama-3.1-8b-instant",
-                "messages": [
-                    {"role": "user", "content": prompt}
-                ],
-                "temperature": 0.2
-            },
-            timeout=40
+    @application.post("/documents/undo/{doc_identifier}")
+    def restore_document(doc_identifier: str):
+        rt = get_runtime()
+        doc = rt.doc_store.resolve(doc_identifier, include_trashed=True)
+        if not doc or doc.get("status") != "trashed":
+            raise HTTPException(status_code=404, detail="Document not found in trash.")
+
+        stored_name = doc.get("stored_name") or doc["filename"]
+        try:
+            src = safe_resolve_within(rt.settings.trash_dir, stored_name)
+            dst = safe_resolve_within(rt.settings.upload_dir, stored_name)
+            if not src.exists():
+                raise HTTPException(status_code=404, detail="Trashed file is missing from disk.")
+            shutil.move(str(src), str(dst))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        rt.doc_store.update(doc["id"], status="queued", progress=15, deleted_at=None)
+        reindexed = rt.index_document_sync(doc["id"])
+        return {
+            "status": reindexed.get("status") if reindexed else "ready",
+            "doc_id": doc["id"],
+            "file": doc["filename"],
+            "document": rt.doc_store.public_view(reindexed or doc),
+        }
+
+    @application.delete("/trash/{doc_identifier}")
+    def permanent_delete_document(doc_identifier: str):
+        rt = get_runtime()
+        doc = rt.doc_store.resolve(doc_identifier, include_trashed=True)
+        if not doc or doc.get("status") != "trashed":
+            raise HTTPException(status_code=404, detail="Document not found in trash.")
+
+        stored_name = doc.get("stored_name") or doc["filename"]
+        try:
+            target = safe_resolve_within(rt.settings.trash_dir, stored_name)
+            if target.exists():
+                target.unlink()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        rt.vector_store.remove_document(doc["id"])
+        rt.doc_store.remove(doc["id"])
+        return {"status": "deleted", "doc_id": doc["id"], "file": doc["filename"]}
+
+    # ── Suggestions ───────────────────────────────────────────────────────
+    @application.get("/suggestions")
+    def suggestions():
+        rt = get_runtime()
+        return {"questions": generate_starter_questions(rt.doc_store.list_active())}
+
+    # ── Shared RAG Pipeline Helper ────────────────────────────────────────
+    def _prepare_rag(req: ChatRequest) -> dict[str, Any]:
+        rt = get_runtime()
+        query = req.message.strip()
+        if not query:
+            raise HTTPException(status_code=400, detail="Message cannot be empty.")
+
+        greeting_reply = is_greeting_or_smalltalk(query)
+        if greeting_reply:
+            return {
+                "direct_reply": greeting_reply,
+                "confidence": "High",
+                "grounded": True,
+                "sources": [],
+                "follow_ups": generate_starter_questions(rt.doc_store.list_active())[:3],
+                "rewritten_query": query,
+            }
+
+        session_id = str((req.config or {}).get("session") or "default")
+        session = rt.get_session(session_id)
+        history = normalize_history(req.history)
+
+        allowed_ids = rt.resolve_allowed_doc_ids(req.docs)
+        if not allowed_ids:
+            active_docs = rt.doc_store.list_active()
+            if not active_docs:
+                msg = (
+                    "Your document library is currently empty. Please upload one or more "
+                    "**PDF, DOCX, TXT, PNG, or JPG** files (or import the sample documents) so I can answer with citations."
+                )
+            elif any(d.get("status") in {"queued", "processing"} for d in active_docs):
+                msg = "Your documents are still being indexed. Please wait a moment and try asking again."
+            else:
+                msg = (
+                    "None of the selected documents are ready for search. "
+                    "Please check your document selection or retry any failed uploads."
+                )
+            return {
+                "direct_reply": msg,
+                "confidence": "Low",
+                "grounded": False,
+                "sources": [],
+                "follow_ups": [],
+                "rewritten_query": query,
+            }
+
+        # 1) Overview / summary / direct file-or-image questions ("what info is in the image", "summarize this")
+        if is_overview_or_meta_query(query):
+            search_query = query
+            chunks = rt.vector_store.get_chunks_for_docs(
+                allowed_ids,
+                max_chunks=max(rt.settings.retrieval_top_k, 8),
+            )
+        else:
+            rewritten = rt.llm.rewrite_followup_query(query, history)
+            search_query = expand_query_abbreviations(rewritten)
+            chunks = rt.vector_store.search(
+                search_query,
+                top_k=rt.settings.retrieval_top_k,
+                allowed_doc_ids=allowed_ids,
+                min_similarity=rt.settings.min_similarity_threshold,
+            )
+
+            # Retry with the raw (abbreviation-expanded) query if rewrite returned no hits
+            if not chunks and rewritten != query:
+                expanded_raw = expand_query_abbreviations(query)
+                chunks = rt.vector_store.search(
+                    expanded_raw,
+                    top_k=rt.settings.retrieval_top_k,
+                    allowed_doc_ids=allowed_ids,
+                    min_similarity=rt.settings.min_similarity_threshold,
+                )
+
+            # 2) If the user explicitly scoped 1 small document (e.g., an image or single-page resume),
+            # pass all its chunks so differently phrased/typo questions still work cleanly;
+            # the LLM strictly refuses if the answer genuinely is not in the document.
+            if not chunks and req.docs and len(allowed_ids) == 1:
+                only_doc_id = next(iter(allowed_ids))
+                all_doc_chunks = rt.vector_store.get_document_chunks(only_doc_id)
+                if 0 < len(all_doc_chunks) <= max(rt.settings.retrieval_top_k, 8):
+                    chunks = rt.vector_store.get_chunks_for_docs(
+                        allowed_ids,
+                        max_chunks=max(rt.settings.retrieval_top_k, 8),
+                    )
+
+        session["last_query"] = query
+        session["turn_count"] = session.get("turn_count", 0) + 1
+
+        if not chunks:
+            return {
+                "direct_reply": (
+                    "The selected documents do not contain sufficient information to answer this question.\n\n"
+                    "Try rephrasing with more specific keywords from your files, or expand your document selection."
+                ),
+                "confidence": "Low",
+                "grounded": False,
+                "sources": [],
+                "follow_ups": generate_starter_questions(
+                    [d for d in rt.doc_store.list_active() if d["id"] in allowed_ids]
+                )[:3],
+                "rewritten_query": search_query,
+            }
+
+        return {
+            "direct_reply": None,
+            "query": query,
+            "rewritten_query": search_query,
+            "chunks": chunks,
+            "history": history,
+            "citations": format_citations(chunks, query=search_query),
+            "confidence": compute_confidence(chunks),
+            "follow_ups": rt.llm.suggest_followups(query, chunks),
+        }
+
+    # ── Chat (JSON) ───────────────────────────────────────────────────────
+    @application.post("/chat")
+    def chat(req: ChatRequest):
+        rt = get_runtime()
+        prep = _prepare_rag(req)
+        if prep["direct_reply"] is not None:
+            return {
+                "reply": prep["direct_reply"],
+                "confidence": prep["confidence"],
+                "grounded": prep["grounded"],
+                "sources": prep["sources"],
+                "follow_ups": prep["follow_ups"],
+                "rewritten_query": prep["rewritten_query"],
+                "mode": "direct",
+            }
+
+        chunks = prep["chunks"]
+        mode = "llm"
+        if rt.llm.is_configured:
+            messages = rt.llm.build_messages(prep["query"], chunks, prep["history"], req.config)
+            try:
+                answer = rt.llm.complete(messages)
+                if not answer:
+                    answer = rt.llm.build_extractive_fallback(prep["query"], chunks, reason="empty model response")
+                    mode = "extractive"
+            except Exception as exc:
+                logger.warning("LLM generation failed (%s); falling back to extractive passages.", exc)
+                answer = rt.llm.build_extractive_fallback(prep["query"], chunks, reason="LLM service unavailable")
+                mode = "extractive"
+        else:
+            answer = rt.llm.build_extractive_fallback(prep["query"], chunks)
+            mode = "extractive"
+
+        return {
+            "reply": answer,
+            "confidence": prep["confidence"],
+            "grounded": True,
+            "sources": prep["citations"],
+            "follow_ups": prep["follow_ups"],
+            "rewritten_query": prep["rewritten_query"],
+            "mode": mode,
+        }
+
+    # ── Chat (Real SSE Streaming) ─────────────────────────────────────────
+    @application.post("/chat/stream")
+    def chat_stream(req: ChatRequest):
+        rt = get_runtime()
+        prep = _prepare_rag(req)
+
+        def event_stream() -> Iterator[str]:
+            def emit(event_name: str, payload: dict[str, Any]) -> str:
+                return f"event: {event_name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+            if prep["direct_reply"] is not None:
+                yield emit(
+                    "meta",
+                    {
+                        "confidence": prep["confidence"],
+                        "grounded": prep["grounded"],
+                        "sources": prep["sources"],
+                        "follow_ups": prep["follow_ups"],
+                        "rewritten_query": prep["rewritten_query"],
+                        "mode": "direct",
+                    },
+                )
+                yield emit("delta", {"text": prep["direct_reply"]})
+                yield emit("done", {"status": "complete"})
+                return
+
+            chunks = prep["chunks"]
+            mode = "llm" if rt.llm.is_configured else "extractive"
+            yield emit(
+                "meta",
+                {
+                    "confidence": prep["confidence"],
+                    "grounded": True,
+                    "sources": prep["citations"],
+                    "follow_ups": prep["follow_ups"],
+                    "rewritten_query": prep["rewritten_query"],
+                    "mode": mode,
+                },
+            )
+
+            emitted_any = False
+            if rt.llm.is_configured:
+                messages = rt.llm.build_messages(prep["query"], chunks, prep["history"], req.config)
+                try:
+                    for delta in rt.llm.stream(messages):
+                        emitted_any = True
+                        yield emit("delta", {"text": delta})
+                except Exception as exc:
+                    logger.warning("LLM stream interrupted (%s); sending extractive fallback.", exc)
+                    if not emitted_any:
+                        fallback = rt.llm.build_extractive_fallback(
+                            prep["query"], chunks, reason="LLM service unavailable"
+                        )
+                        yield emit("delta", {"text": fallback})
+                        emitted_any = True
+
+            if not emitted_any:
+                fallback = rt.llm.build_extractive_fallback(prep["query"], chunks)
+                yield emit("delta", {"text": fallback})
+
+            yield emit("done", {"status": "complete"})
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-        data = res.json()
-        return data["choices"][0]["message"]["content"]
-
-    except:
-        return old_summary
-
-# ================= CHAT =================
-@app.post("/chat")
-def chat(req:ChatRequest):
-
-    msg = req.message.strip()
-
-    # ===== SESSION MEMORY SETUP =====
-    session_id = req.config.get("session", "default") if req.config else "default"
-    if len(user_memory_store) > 100:
-        print("⚠️ Memory limit exceeded — clearing old sessions")
-        user_memory_store.clear()
-    if session_id not in user_memory_store:
-        user_memory_store[session_id] = {
-            "chunks": [],
-            "summary": ""
-        }
-
-    session_memory = user_memory_store[session_id]
-
-    msg_low = normalize_query(msg)
-
-    
-    continue_words = ["more","tell more","more about","continue","explain more"]
-
-    vec = embed(msg_low)
-
-    # semantic follow-up detection
-    semantic_followup = is_followup(vec, session_memory)
-
-    use_previous_context = False
-
-    for w in continue_words:
-        if msg_low.startswith(w):
-            use_previous_context = True
-
-    # only reuse context for SHORT followups
-    if semantic_followup:
-        use_previous_context = True
-
-    greetings = ["hi","hello","hey","hii"]
-    smalltalk = ["how are you","how r u","how are you doing"]
-
-    if msg_low in greetings:
-        return {"reply":"Hi 👋 Ask me anything from your documents!","sources":[]}
-
-    if msg_low in smalltalk:
-        return {"reply":"I'm good 🙂 Ready to search your documents!","sources":[]}
-
-    # FIXED CONTEXT LOGIC
-    if use_previous_context and session_memory.get("chunks"):
-        chunks = session_memory["chunks"]
-    else:
-        chunks = retrieve(vec, req.docs)
-
-
-
-    if not chunks:
-        print("⚠️ No RAG chunks — using general LLM fallback")
-
-        raw_answer = generate(f"Answer briefly: {msg_low}")
-
-        return {
-            "reply": raw_answer or "I couldn't find information.",
-            "confidence": "Low",
-            "sources": []
-        }
-    smart_chunks = build_adaptive_context(vec, chunks)
-    if not smart_chunks or len(smart_chunks) < 1:
-        session_memory["chunks"] = []
-        return {
-            "reply": "I couldn't find information in your documents.",
-            "sources": []
-        }
-
-    intent = detect_intent(msg_low)
-    prompt = build_prompt(msg_low, req.history, smart_chunks, session_memory, req.config)
-
-    # 🔥 Wrap the dangerous generation step
-    try:
-        raw_answer = generate(prompt)
-        answer = format_answer(raw_answer, intent)
-    except Exception as e:
-        print("CHAT PIPELINE ERROR:", e)
-        return {
-            "reply": "Something went wrong while generating the answer.",
-            "confidence": "Low",
-            "sources": []
-        }
-
-    # 🔥 FALLBACK CLEANUP (CORRECT VERSION)
-    fallback = "I couldn't find information in your documents."
-
-    if answer and fallback in answer:
-        cleaned = answer.replace(fallback, "").strip()
-
-        # only replace if real content still exists
-        if len(cleaned) > 20:
-            answer = cleaned
-
-    # FINAL SAFETY FALLBACK
-    if not answer:
-        answer = smart_chunks[0]["text"][:400]
-
-    session_memory["chunks"] = chunks
-
-    # MEMORY SUMMARY UPDATE
-    if req.history and len(req.history) % 6 == 0:
-        session_memory["summary"] = summarize_memory(session_memory["summary"], req.history)
-
-    # calculate confidence level
-    avg_score = sum([c["score"] for c in smart_chunks]) / len(smart_chunks)
-
-    if avg_score > 0.75:
-        confidence = "High"
-    elif avg_score > 0.55:
-        confidence = "Medium"
-    else:
-        confidence = "Low"
-
-    session_memory["last_vec"] = vec
-    return {
-        "reply": answer,
-        "confidence": confidence,
-        "sources": [{"doc": c["source"], "score": round(c["score"],2)} for c in smart_chunks]
-    }
-
-
-# ================= TEXT EXTRACTION =================
-def extract_text(name,path,data):
-
-    texts=[]
-
-    if name.lower().endswith(".pdf"):
-        reader=PdfReader(path)
-        for pg in reader.pages:
-            t=pg.extract_text()
-            if t:
-                texts.append(t)
-
-    elif name.lower().endswith(".docx"):
-        d=docx.Document(path)
-        texts.append("\n".join([p.text for p in d.paragraphs]))
-
-    elif name.lower().endswith(".txt"):
-        texts.append(data.decode(errors="ignore"))
-
-    print("EXTRACTED TEXT LENGTH:",sum(len(t) for t in texts))
-    return texts
-# ================= ATOMIC VECTOR REBUILD =================
-def rebuild_index_atomic():
-
-    global index, metadata
-
-    print("🔄 Atomic rebuild started")
-
-    if len(metadata) == 0:
-        index = faiss.IndexFlatL2(DIM)
-        with index_lock:
-            faiss.write_index(index, INDEX_PATH)
-            pickle.dump(metadata, open(META_PATH, "wb"))
-        print("✅ Empty index rebuilt")
-        return
-
-    try:
-        # Build temporary index first
-        with index_lock:
-            vectors = np.array([m["vector"] for m in metadata]).astype("float32")
-
-        temp_index = faiss.IndexFlatL2(DIM)
-        temp_index.add(np.array(vectors).astype("float32"))
-
-        # Replace only after success
-        index = temp_index
-
-        with index_lock:
-            faiss.write_index(index,INDEX_PATH)
-            pickle.dump(metadata,open(META_PATH,"wb"))
-
-        print("✅ Atomic rebuild success")
-
-    except Exception as e:
-        print("❌ Atomic rebuild failed:",e)
-
-# ================= BACKGROUND INDEX WORKER =================
-def process_file_background(name,path,data):
-
-    global index, metadata
-
-    print("⚙️ Background indexing started:",name)
-
-    raw_texts = extract_text(name,path,data)
-
-    for text in raw_texts:
-            cleaned = clean_text(text)
-            chunks = chunk_text(cleaned,500,100)
-
-            for ch in chunks:
-                emb = embed(ch)[0]
-
-                with index_lock:
-                    metadata.append({
-                        "text": ch,
-                        "source": name,
-                        "vector": emb.tolist()
-                    })
-    # SAFE ATOMIC REBUILD
-    rebuild_index_atomic()
-
-    print("✅ Background indexing finished:",name)
-
-
-# ================= UPLOAD =================
-@app.post("/upload")
-async def upload(background_tasks: BackgroundTasks, file:UploadFile=File(...)):
-
-
-    global index, metadata
-
-    name=Path(file.filename).name
-    path=os.path.join(UPLOAD_DIR,name)
-
-    data=await file.read()
-
-    with open(path,"wb") as f:
-        f.write(data)
-
-    # Start background indexing instead of blocking
-    background_tasks.add_task(process_file_background,name,path,data)
-
-
-
-    print("TOTAL INDEX AFTER UPLOAD:",index.ntotal)
-
-    return {"status":"ready","file":name}
-
-# ================= DOC LIST =================
-@app.get("/documents")
-def docs():
-
-    # ONLY show real uploaded files
-    files = []
-
-    for f in os.listdir(UPLOAD_DIR):
-
-        # ignore hidden files
-        if f.startswith("."):
-            continue
-
-        files.append({"name":f})
-
-    return files
-
-
-
-# ================= DELETE =================
-@app.delete("/documents/{name}")
-def delete(name:str):
-
-    global index, metadata
-
-    print("Soft deleting:", name)
-
-    src=os.path.join(UPLOAD_DIR,name)
-    dst=os.path.join(TRASH_DIR,name)
-
-    # ===== MOVE TO TRASH INSTEAD OF REMOVE =====
-    if os.path.exists(src):
-        os.rename(src,dst)
-
-    # ===== REMOVE FROM METADATA =====
-    for m in metadata:
-        if m["source"] == name:
-            m["deleted"] = True
-
-
-    # ===== REBUILD INDEX =====
-    vectors = np.array(
-    [m["vector"] for m in metadata if not m.get("deleted")]
-    ).astype("float32")
-
-    index = faiss.IndexFlatL2(DIM)
-
-    if len(vectors) > 0:
-        index.add(vectors)
-
-    with index_lock:
-        faiss.write_index(index,INDEX_PATH)
-        pickle.dump(metadata,open(META_PATH,"wb"))
-    return {"status":"trashed","file":name}
-
-
-#=======UNDO ENDPOINT (NEW)======
-@app.post("/documents/undo/{name}")
-def undo_delete(name:str):
-
-    global metadata
-
-    print("Undo delete:",name)
-
-    src=os.path.join(TRASH_DIR,name)
-    dst=os.path.join(UPLOAD_DIR,name)
-
-    # ⭐ Step 1 — physically restore file
-    if os.path.exists(src):
-        os.rename(src,dst)
-        print("File moved back to upload folder:", name)
-    else:
-        return {"status":"not_found"}
-
-    # ⭐ Step 2 — reactivate metadata
-    for m in metadata:
-        if m["source"] == name:
-            m["deleted"] = False
-
-    # ⭐ Step 3 — SAVE metadata so reload keeps it
-    pickle.dump(metadata,open(META_PATH,"wb"))
-
-    return {
-        "status":"ready",
-        "file":name,
-        "visible_files": os.listdir(UPLOAD_DIR)
-    }
+    # ── Conversation Exports ──────────────────────────────────────────────
+    @application.post("/export/txt")
+    def export_txt(req: ExportRequest):
+        content = export_conversation_txt(req.title, req.messages)
+        safe_title = "".join(c if c.isalnum() or c in "-_ " else "_" for c in (req.title or "chat")).strip() or "chat"
+        return Response(
+            content=content,
+            media_type="text/plain; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{safe_title}.txt"'},
+        )
+
+    @application.post("/export/pdf")
+    def export_pdf(req: ExportRequest):
+        pdf_bytes = export_conversation_pdf(req.title, req.messages)
+        safe_title = "".join(c if c.isalnum() or c in "-_ " else "_" for c in (req.title or "chat")).strip() or "chat"
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="{safe_title}.pdf"'},
+        )
+
+    return application
+
+
+app = create_app()
