@@ -548,23 +548,36 @@ GROUNDING RULES (STRICT):
 
     def build_extractive_fallback(self, query: str, chunks: list[dict[str, Any]], reason: str = "") -> str:
         """
-        Honest, evidence-based fallback when no LLM API key is configured or the LLM call fails.
-        Returns the best matching passages with exact citations without leaking internal env details.
+        Clean, direct evidence-based answer when no LLM API key is configured or the LLM call fails.
+        Returns concise matching content directly without verbose banners, raw headings, or quote boxes.
         """
-        header = "> **Retrieval Mode** — Showing the most relevant verbatim passages directly from your documents"
-        if reason:
-            header += f" ({reason})."
-        else:
-            header += "."
+        if not chunks:
+            return "The uploaded documents do not contain sufficient information to answer this question."
 
-        lines = [header, "", f"Here are the top matching excerpts for *\"{query}\"*:"]
-        for idx, ch in enumerate(chunks[:4], start=1):
-            page_str = f", p. {ch['page']}" if ch.get("page") else ""
-            heading_str = f" — **{ch['heading']}**" if ch.get("heading") else ""
-            snippet = _select_relevant_excerpt(ch["text"], query=query, max_excerpt=560)
-            lines.append(f"\n**[{idx}] {ch['filename']}{page_str}**{heading_str}\n> {snippet.replace(chr(10), chr(10) + '> ')}")
+        parts: list[str] = []
+        for idx, ch in enumerate(chunks[:3], start=1):
+            snippet = _select_relevant_excerpt(ch["text"], query=query, max_excerpt=380)
+            # Flatten markdown heading hashes so giant H1/H2 headings don't break chat typography
+            cleaned_lines: list[str] = []
+            for raw_line in snippet.splitlines():
+                line = raw_line.strip()
+                if not line:
+                    continue
+                if line.startswith("#"):
+                    heading_txt = re.sub(r"^#{1,6}\s+", "", line).strip()
+                    if heading_txt:
+                        cleaned_lines.append(f"**{heading_txt}**")
+                else:
+                    cleaned_lines.append(line)
+            body = " ".join(cleaned_lines).strip()
+            if not body:
+                continue
+            parts.append(f"- {body} [{idx}]")
 
-        return "\n".join(lines)
+        if not parts:
+            return "The uploaded documents do not contain sufficient information to answer this question."
+
+        return "\n".join(parts)
 
     def suggest_followups(self, query: str, chunks: list[dict[str, Any]]) -> list[str]:
         """Generate up to 3 grounded follow-up question suggestions."""
