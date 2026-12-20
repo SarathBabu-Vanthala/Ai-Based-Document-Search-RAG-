@@ -1,6 +1,8 @@
-// Centralized API client — defaults to Vite's /api proxy in dev and supports VITE_API_URL in production.
+// Centralized API client — uses VITE_API_URL when set, Vite's /api proxy in dev,
+// and the deployed Render backend in production builds.
 const RAW_BASE = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
-export const API_BASE = RAW_BASE || (import.meta.env.DEV ? '/api' : 'http://127.0.0.1:8000');
+const DEFAULT_PROD_API = 'https://ai-based-document-search-rag.onrender.com';
+export const API_BASE = RAW_BASE || (import.meta.env.DEV ? '/api' : DEFAULT_PROD_API);
 
 export function resolveFileUrl(relativeUrl) {
   if (!relativeUrl) return '';

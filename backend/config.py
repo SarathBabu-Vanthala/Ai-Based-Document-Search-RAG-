@@ -84,7 +84,7 @@ def load_settings(base_dir: Path | str | None = None) -> Settings:
 
     raw_origins = os.getenv(
         "CORS_ORIGINS",
-        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173",
+        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173,https://ai-based-document-search-rag.vercel.app",
     )
     origins = tuple(o.strip() for o in raw_origins.split(",") if o.strip())
 
