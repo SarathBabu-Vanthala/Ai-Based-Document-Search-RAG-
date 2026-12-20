@@ -359,6 +359,38 @@ export default function WelcomeScreen({ onGetStarted, darkMode, onToggleTheme })
         )}
       </main>
 
+      <footer className="relative z-10 mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 border-t border-line px-5 py-6 text-xs text-ink-muted sm:px-8">
+        <div>
+          <strong className="font-semibold text-ink">KnowledgeAI by Sarath</strong> — AI Document
+          Search &amp; Conversational RAG by Sarath Babu Vanthala
+        </div>
+        <nav aria-label="Footer links" className="flex items-center gap-4">
+          <button
+            type="button"
+            onClick={() => setShowAbout(true)}
+            className="transition hover:text-accent"
+          >
+            About &amp; Features
+          </button>
+          <a
+            href="https://github.com/SarathBabu-Vanthala/Ai-Based-Document-Search-RAG-"
+            target="_blank"
+            rel="noreferrer"
+            className="transition hover:text-accent"
+          >
+            GitHub
+          </a>
+          <a
+            href="https://www.linkedin.com/in/sarathbabu-vanthala-a754b0321/"
+            target="_blank"
+            rel="noreferrer"
+            className="transition hover:text-accent"
+          >
+            LinkedIn
+          </a>
+        </nav>
+      </footer>
+
       <AboutModal open={showAbout} onClose={() => setShowAbout(false)} />
     </div>
   );

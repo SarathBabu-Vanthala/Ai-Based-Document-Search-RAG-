@@ -281,6 +281,8 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        # Prevent search engines from indexing raw backend API endpoints or uploaded user files
+        response.headers.setdefault("X-Robots-Tag", "noindex, nofollow")
         return response
 
     @application.exception_handler(Exception)
@@ -290,6 +292,10 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             status_code=500,
             content={"detail": "An internal server error occurred. Check backend logs for details."},
         )
+
+    @application.get("/robots.txt", include_in_schema=False)
+    def backend_robots():
+        return Response(content="User-agent: *\nDisallow: /\n", media_type="text/plain; charset=utf-8")
 
     # ── Health & Status ───────────────────────────────────────────────────
     @application.get("/")

@@ -3,11 +3,112 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>KnowledgeAI — Document Search &amp; Conversational RAG</title>
+
+    <!-- Primary SEO Metadata -->
+    <title>KnowledgeAI by Sarath — AI Document Search &amp; Conversational RAG</title>
     <meta
       name="description"
-      content="Upload PDF, DOCX, and TXT documents and get accurate, cited answers through natural conversation."
+      content="KnowledgeAI by Sarath Babu Vanthala is a free AI-based document search and knowledge retrieval web app. Upload PDF, DOCX, TXT, PNG, and JPG files to get accurate, cited answers with hybrid FAISS + BM25 RAG and Gemini."
     />
+    <meta
+      name="keywords"
+      content="KnowledgeAI, KnowledgeAI by Sarath, AI document search, RAG chatbot, document search by Sarath, Sarath Babu Vanthala, conversational RAG, PDF QA, document knowledge retrieval, Gemini RAG, FAISS BM25 search, image OCR search"
+    />
+    <meta name="author" content="Sarath Babu Vanthala" />
+    <meta name="application-name" content="KnowledgeAI" />
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
+    <meta name="theme-color" content="#18a0e2" />
+    <link rel="canonical" href="https://ai-based-document-search-rag.vercel.app/" />
+
+    <!-- Icons & Web Manifest -->
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="manifest" href="/site.webmanifest" />
+
+    <!-- Open Graph (Google, LinkedIn, WhatsApp, Facebook) -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="KnowledgeAI by Sarath" />
+    <meta property="og:title" content="KnowledgeAI by Sarath — AI Document Search &amp; Conversational RAG" />
+    <meta
+      property="og:description"
+      content="Upload PDF, DOCX, TXT, PNG, and JPG documents and get accurate, grounded answers with clickable citations using hybrid FAISS + BM25 search and Gemini."
+    />
+    <meta property="og:url" content="https://ai-based-document-search-rag.vercel.app/" />
+    <meta property="og:image" content="https://ai-based-document-search-rag.vercel.app/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="KnowledgeAI by Sarath — AI Document Search and Conversational RAG" />
+    <meta property="og:locale" content="en_US" />
+
+    <!-- Twitter / X Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="KnowledgeAI by Sarath — AI Document Search &amp; Conversational RAG" />
+    <meta
+      name="twitter:description"
+      content="Search PDF, DOCX, TXT, PNG, and JPG files with hybrid RAG retrieval, Vision OCR, and grounded citations. Built by Sarath Babu Vanthala."
+    />
+    <meta name="twitter:image" content="https://ai-based-document-search-rag.vercel.app/og-image.png" />
+    <meta name="twitter:image:alt" content="KnowledgeAI by Sarath preview card" />
+
+    <!-- Structured Data (JSON-LD — factual only, no invented ratings or reviews) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "@id": "https://ai-based-document-search-rag.vercel.app/#website",
+            "url": "https://ai-based-document-search-rag.vercel.app/",
+            "name": "KnowledgeAI by Sarath",
+            "alternateName": ["KnowledgeAI", "Knowledge AI by Sarath", "AI Document Search by Sarath"],
+            "description": "AI-based document search and knowledge retrieval web application with a conversational interface.",
+            "inLanguage": "en",
+            "publisher": {
+              "@id": "https://ai-based-document-search-rag.vercel.app/#author"
+            }
+          },
+          {
+            "@type": "SoftwareApplication",
+            "@id": "https://ai-based-document-search-rag.vercel.app/#app",
+            "name": "KnowledgeAI",
+            "alternateName": "KnowledgeAI by Sarath",
+            "url": "https://ai-based-document-search-rag.vercel.app/",
+            "applicationCategory": "ProductivityApplication",
+            "operatingSystem": "Web Browser",
+            "description": "Upload PDF, DOCX, TXT, PNG, and JPG files to search, summarize, and ask questions with hybrid FAISS + BM25 retrieval, Gemini Vision OCR, and clickable source citations.",
+            "featureList": [
+              "PDF, DOCX, TXT, PNG, and JPG document ingestion",
+              "Hybrid FAISS semantic vector and BM25 keyword retrieval",
+              "Grounded multi-turn conversational answers with verbatim citations",
+              "Gemini Vision OCR for images and scanned PDF pages",
+              "Real-time Server-Sent Events streaming responses",
+              "PDF and TXT conversation exports",
+              "Live workspace usage analytics dashboard"
+            ],
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD"
+            },
+            "author": {
+              "@id": "https://ai-based-document-search-rag.vercel.app/#author"
+            }
+          },
+          {
+            "@type": "Person",
+            "@id": "https://ai-based-document-search-rag.vercel.app/#author",
+            "name": "Sarath Babu Vanthala",
+            "alternateName": "Sarath",
+            "sameAs": [
+              "https://github.com/SarathBabu-Vanthala",
+              "https://www.linkedin.com/in/sarathbabu-vanthala-a754b0321/"
+            ]
+          }
+        ]
+      }
+    </script>
+
+    <!-- Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -17,6 +118,31 @@
   </head>
   <body>
     <div id="root"></div>
+
+    <!-- Crawler-friendly semantic fallback for non-JS indexing -->
+    <noscript>
+      <main>
+        <h1>KnowledgeAI by Sarath — AI Document Search &amp; Conversational RAG</h1>
+        <p>
+          KnowledgeAI by Sarath Babu Vanthala is an AI-based document search and knowledge retrieval
+          platform. Upload PDF, DOCX, TXT, PNG, and JPG files to ask natural-language questions and
+          receive accurate, grounded answers with clickable source citations.
+        </p>
+        <h2>Key Features</h2>
+        <ul>
+          <li>Hybrid RAG retrieval combining FAISS semantic embeddings and BM25 ranking</li>
+          <li>Support for PDF, DOCX, TXT, PNG, and JPG/JPEG documents with Vision OCR</li>
+          <li>Multi-turn conversational follow-ups with streaming responses and citations</li>
+          <li>Document preview, trash recovery, conversation export to PDF/TXT, and usage analytics</li>
+        </ul>
+        <p>
+          Created by Sarath Babu Vanthala ·
+          <a href="https://github.com/SarathBabu-Vanthala">GitHub</a> ·
+          <a href="https://www.linkedin.com/in/sarathbabu-vanthala-a754b0321/">LinkedIn</a>
+        </p>
+      </main>
+    </noscript>
+
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>
