@@ -20,17 +20,17 @@
   --ground-soft: rgba(16, 185, 129, 0.12);
 }
 
-/* Harmonized Dark Mode with crisp sky-blue accent */
+/* Pure Black & Crisp White Dark Mode */
 .dark {
-  --bg-canvas: 12 15 22;
-  --bg-surface: 18 23 32;
-  --bg-elevated: 24 30 42;
-  --bg-subtle: 30 38 52;
-  --border-subtle: rgba(148, 163, 184, 0.14);
-  --border-strong: rgba(148, 163, 184, 0.28);
-  --text-primary: 248 250 252;
-  --text-secondary: 203 213 225;
-  --text-muted: 148 163 184;
+  --bg-canvas: 0 0 0;              /* pure black background */
+  --bg-surface: 10 10 10;          /* deep black cards & sidebar */
+  --bg-elevated: 18 18 18;         /* elevated dark modals/menus */
+  --bg-subtle: 28 28 28;           /* subtle dark input/pill fill */
+  --border-subtle: rgba(255, 255, 255, 0.14);
+  --border-strong: rgba(255, 255, 255, 0.28);
+  --text-primary: 255 255 255;     /* pure white text */
+  --text-secondary: 240 240 240;   /* crisp near-white body */
+  --text-muted: 180 180 180;       /* clean light gray metadata */
   --accent-primary: 56 189 248;
   --accent-hover: 125 211 252;
   --accent-soft: rgba(56, 189, 248, 0.16);
@@ -90,9 +90,7 @@
 }
 
 .dark .sunset-wash {
-  background-image:
-    radial-gradient(ellipse 55% 65% at 6% 45%, rgba(139, 92, 246, 0.14) 0%, transparent 65%),
-    radial-gradient(ellipse 55% 65% at 94% 55%, rgba(24, 160, 226, 0.14) 0%, transparent 65%);
+  background-image: none;
 }
 
 /* Refined thin scrollbars */
@@ -418,9 +416,9 @@
   font-style: normal;
 }
 .prose-chat pre {
-  background: #0f172a;
-  color: #f1f5f9;
-  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: #0a0a0a;
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 0.75rem;
   padding: 0.85rem 1rem;
   overflow-x: auto;

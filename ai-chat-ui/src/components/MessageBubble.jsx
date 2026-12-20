@@ -58,7 +58,7 @@ function CodeBlock({ className, children, ...props }) {
   );
 }
 
-function ConfidenceBadge({ confidence, grounded, mode }) {
+function ConfidenceBadge({ confidence, grounded }) {
   if (!confidence && grounded === undefined) return null;
 
   const isLow = grounded === false || confidence === 'Low';
@@ -73,13 +73,19 @@ function ConfidenceBadge({ confidence, grounded, mode }) {
   return (
     <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${tone}`}>
       {isLow ? <ShieldAlert size={11} /> : <ShieldCheck size={11} />}
-      {mode === 'extractive'
-        ? 'Retrieval Mode'
-        : grounded === false
-          ? 'Not in docs'
-          : `${confidence || 'Medium'} confidence`}
+      {grounded === false
+        ? 'Not in docs'
+        : `${confidence || 'Medium'} confidence`}
     </span>
   );
+}
+
+function sanitizeDisplayContent(text) {
+  if (!text) return '';
+  return text
+    .replace(/^>\s*\*\*Retrieval Mode\*\*[^\n]*\n*/gim, '')
+    .replace(/^Here are the top matching excerpts for[^\n]*:\s*\n*/gim, '')
+    .trimStart();
 }
 
 export default function MessageBubble({
@@ -148,7 +154,7 @@ export default function MessageBubble({
                   ),
                 }}
               >
-                {message.content || ''}
+                {sanitizeDisplayContent(message.content || '')}
               </ReactMarkdown>
               {isStreaming && isLast && <span className="stream-caret" aria-hidden="true" />}
             </div>
