@@ -549,15 +549,13 @@ GROUNDING RULES (STRICT):
     def build_extractive_fallback(self, query: str, chunks: list[dict[str, Any]], reason: str = "") -> str:
         """
         Honest, evidence-based fallback when no LLM API key is configured or the LLM call fails.
-        Returns the best matching passages with exact citations instead of inventing prose.
+        Returns the best matching passages with exact citations without leaking internal env details.
         """
-        header = (
-            "> **Retrieval Mode** — Showing the most relevant passages directly from your documents"
-        )
+        header = "> **Retrieval Mode** — Showing the most relevant verbatim passages directly from your documents"
         if reason:
             header += f" ({reason})."
         else:
-            header += ". Configure `GEMINI_API_KEY` (or `GROQ_API_KEY` / Ollama) in `.env` for full synthesized answers."
+            header += "."
 
         lines = [header, "", f"Here are the top matching excerpts for *\"{query}\"*:"]
         for idx, ch in enumerate(chunks[:4], start=1):

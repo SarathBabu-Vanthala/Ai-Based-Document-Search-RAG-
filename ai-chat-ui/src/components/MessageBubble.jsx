@@ -16,11 +16,13 @@ import {
   VolumeX,
 } from 'lucide-react';
 
-function CodeBlock({ inline, className, children, ...props }) {
+function CodeBlock({ className, children, ...props }) {
   const [copied, setCopied] = useState(false);
   const codeText = String(children).replace(/\n$/, '');
+  const hasLang = /language-(\w+)/.exec(className || '');
+  const isBlock = Boolean(hasLang) || codeText.includes('\n');
 
-  if (inline) {
+  if (!isBlock) {
     return (
       <code className={className} {...props}>
         {children}
@@ -28,7 +30,7 @@ function CodeBlock({ inline, className, children, ...props }) {
     );
   }
 
-  const language = /language-(\w+)/.exec(className || '')?.[1] || 'text';
+  const language = hasLang?.[1] || 'text';
   const handleCopy = () => {
     navigator.clipboard.writeText(codeText);
     setCopied(true);
